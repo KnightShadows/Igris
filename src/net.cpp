@@ -120,8 +120,25 @@ bool looks_like_url(std::string_view input) {
 std::string normalize_url(std::string_view input) {
     std::string s = trim_sv(input);
     if (s.empty()) return s;
-    if (starts_with_ci(s, "http://") || starts_with_ci(s, "https://") || starts_with_ci(s, "igris://")) return s;
+    if (starts_with_ci(s, "http://") || starts_with_ci(s, "https://") || starts_with_ci(s, "igris://")) {
+        // Bare logged-out youtube.com homepage has an empty feed; load trending videos instead.
+        std::string low = s;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low == "https://youtube.com" || low == "https://youtube.com/" ||
+            low == "https://www.youtube.com" || low == "https://www.youtube.com/" ||
+            low == "http://youtube.com" || low == "http://youtube.com/" ||
+            low == "http://www.youtube.com" || low == "http://www.youtube.com/") {
+            return "https://www.youtube.com/results?search_query=trending";
+        }
+        return s;
+    }
     if (starts_with_ci(s, "localhost")) return "http://" + s;
+    std::string low = s;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (low == "youtube.com" || low == "youtube.com/" ||
+        low == "www.youtube.com" || low == "www.youtube.com/") {
+        return "https://www.youtube.com/results?search_query=trending";
+    }
     return "https://" + s;
 }
 
