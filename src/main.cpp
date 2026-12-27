@@ -60,9 +60,9 @@ std::unordered_set<std::string> parse_extensions(const std::string& csv) {
 void print_usage() {
     std::cout << "Igris Browser - fast C++20 Chromium (WebView2) & terminal web browser\n\n"
               << "Usage:\n"
-              << "  igris [url]                        Launch Igris Browser (real WebView2 Chromium window on Windows)\n"
-              << "  igris gui [url]                    Explicitly launch the WebView2 desktop browser\n"
+              << "  igris                              Launch Igris Browser TUI inside your terminal\n"
               << "  igris tui [dir] [options]          Launch the fast terminal TUI browser\n"
+              << "  igris gui [url]                    Launch optional WebView2/WebKitGTK desktop window\n"
               << "  igris mcp                          Start the MCP JSON-RPC 2.0 stdio server\n"
               << "  igris index <dir> [options]        Build a local BM25 index from <dir>\n"
               << "  igris search <query> [options]     Search the local index\n"
@@ -547,9 +547,7 @@ int cmd_mcp() {
 int main(int argc, char** argv) {
     try {
         if (argc < 2) {
-            const int rc = igris::gui::run_webview_browser("https://duckduckgo.com");
-            if (rc == -1) return cmd_tui(argc, argv);
-            return rc;
+            return cmd_tui(argc, argv);
         }
 
         const std::string cmd = argv[1];

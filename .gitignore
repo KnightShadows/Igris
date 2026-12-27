@@ -8,7 +8,7 @@ downloads/
 .igris_*.txt
 .igris.log
 igris.db
-third_party/webview2/webview2.zip
+third_party/webview2/
 
 # Beru generated
 beru-toolchain.cmake
