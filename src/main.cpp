@@ -306,8 +306,9 @@ int cmd_tui(int argc, char** argv) {
         idx = scout::InvertedIndex::load(index_path);
         tui_opts.source_label = index_path;
     } else {
-        scout::index_directory(idx, ".", build_opts);
-        tui_opts.source_label = ".";
+        // Launch instantaneously without crawling the user's current directory (e.g. C:\Users\<name>).
+        // Pass a directory explicitly (`igris tui <dir>`) or build `.igris.idx` (`igris index <dir>`) to populate local search.
+        tui_opts.source_label = "no local index";
     }
 
     return scout::run_tui(idx, tui_opts);
