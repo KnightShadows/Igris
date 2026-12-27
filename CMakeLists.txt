@@ -49,6 +49,7 @@ add_library(scout_core STATIC
     src/layout.cpp
     src/display_list.cpp
     src/storage.cpp
+    src/graphics.cpp
 )
 target_include_directories(scout_core PUBLIC src)
 

@@ -3,6 +3,7 @@
 #include "ddg.hpp"
 #include "display_list.hpp"
 #include "dom.hpp"
+#include "graphics.hpp"
 #include "html.hpp"
 #include "index.hpp"
 #include "layout.hpp"
@@ -196,6 +197,40 @@ static void test_browser_engine() {
     assert(eng.blocked_count() == 1);
 }
 
+static void test_graphics_protocols() {
+    assert(igris::graphics::parse_protocol("sixel") == igris::graphics::GraphicsProtocol::Sixel);
+    assert(igris::graphics::parse_protocol("kitty") == igris::graphics::GraphicsProtocol::Kitty);
+    assert(igris::graphics::parse_protocol("halfblock") == igris::graphics::GraphicsProtocol::HalfBlock);
+    assert(igris::graphics::parse_protocol("unknown") == igris::graphics::GraphicsProtocol::Auto);
+
+    const auto detected = igris::graphics::detect_graphics_protocol();
+    assert(detected != igris::graphics::GraphicsProtocol::Auto);
+
+    // 4x6 crimson/blue test frame
+    std::vector<std::uint8_t> rgb(4 * 6 * 3, 0);
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const std::size_t idx = static_cast<std::size_t>((y * 4 + x) * 3);
+            rgb[idx + 0] = (y < 3) ? 225 : 20;
+            rgb[idx + 1] = (y < 3) ? 58  : 80;
+            rgb[idx + 2] = (y < 3) ? 72  : 200;
+        }
+    }
+    igris::graphics::FrameBuffer fb{4, 6, rgb.data()};
+
+    const std::string sixel = igris::graphics::encode_sixel_rgb24(fb);
+    assert(sixel.rfind("\x1bPq", 0) == 0);
+    assert(sixel.size() > 10 && sixel.compare(sixel.size() - 2, 2, "\x1b\\") == 0);
+
+    const std::string kitty = igris::graphics::encode_kitty_rgb24(fb);
+    assert(kitty.rfind("\x1b_Ga=T,f=24,s=4,v=6,m=0;", 0) == 0);
+    assert(kitty.size() > 20 && kitty.compare(kitty.size() - 2, 2, "\x1b\\") == 0);
+
+    const std::string hb = igris::graphics::encode_halfblock_rgb24(fb);
+    assert(hb.find("\x1b[38;2;") != std::string::npos);
+    assert(hb.find("\u2580") != std::string::npos);
+}
+
 static void test_sqlite_storage() {
     igris::storage::BrowserStore store(":memory:");
     assert(store.is_open());
@@ -283,6 +318,7 @@ int main() {
     assert(scout::looks_like_video_url("https://example.com/clip.mp4"));
     assert(!scout::looks_like_video_url("https://example.com/article"));
 
+    test_graphics_protocols();
     test_sqlite_storage();
     test_dom_css_layout();
     test_browser_engine();

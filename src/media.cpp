@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include "graphics.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -265,13 +266,17 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
         return false;
     }
 
-    const int w = std::max(32, std::min(160, term_cols));
-    const int vh = std::max(16, (term_rows - 2) * 2);
+    const auto proto = igris::graphics::detect_graphics_protocol();
+    const bool pixel_mode = (proto == igris::graphics::GraphicsProtocol::Sixel ||
+                             proto == igris::graphics::GraphicsProtocol::Kitty);
+    const int w = pixel_mode ? std::max(160, std::min(640, term_cols * 4)) : std::max(32, std::min(160, term_cols));
+    const int vh = pixel_mode ? std::max(120, std::min(360, (term_rows - 2) * 8)) : std::max(16, (term_rows - 2) * 2);
+    const int fps = pixel_mode ? 10 : 12;
     const std::string safe_stream = sanitize_url_for_cmd(stream_url);
     const std::string cmd =
         "ffmpeg -loglevel quiet -i \"" + safe_stream + "\" -vf \"scale=" +
         std::to_string(w) + ":" + std::to_string(vh) +
-        ":flags=fast_bilinear\" -r 12 -f rawvideo -pix_fmt rgb24 -";
+        ":flags=fast_bilinear\" -r " + std::to_string(fps) + " -f rawvideo -pix_fmt rgb24 -";
 
     FILE* pipe = _popen(cmd.c_str(), "rb");
     if (!pipe) {
@@ -282,7 +287,7 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
     const std::size_t frame_bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(vh) * 3;
     std::vector<unsigned char> frame(frame_bytes);
     std::string ansi;
-    ansi.reserve(static_cast<std::size_t>(w * (vh / 2) * 24 + 128));
+    ansi.reserve(static_cast<std::size_t>(w * (vh / 2) * 16 + 256));
 
     write_stdout_fast("\x1b[2J\x1b[?25l");
     int frames_played = 0;
@@ -298,33 +303,11 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
 
         ansi.clear();
         ansi.append("\x1b[?2026h\x1b[H", 11);
-        for (int y = 0; y < vh; y += 2) {
-            const unsigned char* top = frame.data() + static_cast<std::size_t>(y * w * 3);
-            const unsigned char* bot = frame.data() + static_cast<std::size_t>((y + 1) * w * 3);
-            int prev_tr = -1, prev_tg = -1, prev_tb = -1;
-            int prev_br = -1, prev_bg = -1, prev_bb = -1;
-            for (int x = 0; x < w; ++x) {
-                const int tr = top[x * 3 + 0], tg = top[x * 3 + 1], tb = top[x * 3 + 2];
-                const int br = bot[x * 3 + 0], bg = bot[x * 3 + 1], bb = bot[x * 3 + 2];
-                if (tr != prev_tr || tg != prev_tg || tb != prev_tb) {
-                    ansi.append("\x1b[38;2;");
-                    append_u8(ansi, tr); ansi.push_back(';');
-                    append_u8(ansi, tg); ansi.push_back(';');
-                    append_u8(ansi, tb); ansi.push_back('m');
-                    prev_tr = tr; prev_tg = tg; prev_tb = tb;
-                }
-                if (br != prev_br || bg != prev_bg || bb != prev_bb) {
-                    ansi.append("\x1b[48;2;");
-                    append_u8(ansi, br); ansi.push_back(';');
-                    append_u8(ansi, bg); ansi.push_back(';');
-                    append_u8(ansi, bb); ansi.push_back('m');
-                    prev_br = br; prev_bg = bg; prev_bb = bb;
-                }
-                ansi.append("\u2580");
-            }
-            ansi.append("\x1b[0m\r\n");
-        }
-        ansi.append("\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS PLAYER  |  Press q or Esc to return  \x1b[0m\x1b[K\x1b[?2026l");
+        igris::graphics::FrameBuffer fb{w, vh, frame.data()};
+        ansi.append(igris::graphics::encode_frame_rgb24(fb, proto));
+        ansi.append("\r\n\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS PLAYER [");
+        ansi.append(igris::graphics::protocol_name(proto));
+        ansi.append("]  |  Press q or Esc to return  \x1b[0m\x1b[K\x1b[?2026l");
         write_stdout_fast(ansi);
         ++frames_played;
     }
