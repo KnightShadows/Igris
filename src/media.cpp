@@ -99,28 +99,69 @@ std::string resolve_stream_url(const std::string& url) {
     }
 
     const std::string safe = sanitize_url_for_cmd(url);
-    // Prefer standalone yt-dlp bundled by `igris setup` in %USERPROFILE%\.igris\bin
-    std::string ytdlp_bin = "yt-dlp";
+    std::string ytdlp_exe = "yt-dlp.exe";
     if (const char* up = std::getenv("USERPROFILE")) {
         const std::string local = std::string(up) + "\\.igris\\bin\\yt-dlp.exe";
         if (GetFileAttributesA(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            ytdlp_bin = "\"" + local + "\"";
+            ytdlp_exe = local;
         }
     }
-    const std::string cmd = ytdlp_bin + " --no-warnings -f \"18/bv*[height<=360]/bv*/b\" -g \"" + safe + "\" 2>nul";
-    FILE* pipe = _popen(cmd.c_str(), "r");
-    if (!pipe) return "";
 
-    std::string stream_url;
-    char buf[4096];
-    if (std::fgets(buf, sizeof(buf), pipe)) {
-        stream_url = buf;
-        while (!stream_url.empty() && (stream_url.back() == '\r' || stream_url.back() == '\n' || stream_url.back() == ' ')) {
-            stream_url.pop_back();
-        }
+    // Use CreateProcessA directly (no cmd.exe quote-stripping or shell injection).
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE h_read = nullptr;
+    HANDLE h_write = nullptr;
+    if (!CreatePipe(&h_read, &h_write, &sa, 0)) return "";
+    SetHandleInformation(h_read, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = h_write;
+    si.hStdError = h_write;
+
+    PROCESS_INFORMATION pi{};
+    std::string cmdline = "\"" + ytdlp_exe + "\" --no-warnings -f \"18/bv*[height<=360]/bv*/b\" -g \"" + safe + "\"";
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    const BOOL ok = CreateProcessA(
+        nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(h_write);
+    if (!ok) {
+        CloseHandle(h_read);
+        return "";
     }
-    _pclose(pipe);
-    return stream_url;
+
+    std::string output;
+    char buf[4096];
+    DWORD bytes_read = 0;
+    while (ReadFile(h_read, buf, sizeof(buf) - 1, &bytes_read, nullptr) && bytes_read > 0) {
+        output.append(buf, bytes_read);
+        if (output.size() > 32768) break;
+    }
+    WaitForSingleObject(pi.hProcess, 15000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(h_read);
+
+    // Pick the first https:// or http:// line returned by yt-dlp
+    std::size_t pos = 0;
+    while (pos < output.size()) {
+        const auto nl = output.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? output.substr(pos) : output.substr(pos, nl - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.rfind("https://", 0) == 0 || line.rfind("http://", 0) == 0) {
+            return line;
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return "";
 }
 #endif
 
