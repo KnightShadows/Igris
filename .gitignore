@@ -6,6 +6,9 @@ target/
 downloads/
 *.idx
 .igris_*.txt
+.igris.log
+igris.db
+third_party/webview2/webview2.zip
 
 # Beru generated
 beru-toolchain.cmake

@@ -2,7 +2,9 @@
 #include "ddg.hpp"
 #include "index.hpp"
 #include "indexer.hpp"
+#include "net.hpp"
 #include "tui.hpp"
+#include "webview_browser.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -56,10 +58,12 @@ std::unordered_set<std::string> parse_extensions(const std::string& csv) {
 }
 
 void print_usage() {
-    std::cout << "Igris Browser - fast C++20 terminal web browser & search engine\n\n"
+    std::cout << "Igris Browser - fast C++20 Chromium (WebView2) & terminal web browser\n\n"
               << "Usage:\n"
-              << "  igris                              Launch Igris Browser TUI\n"
-              << "  igris tui [dir] [options]          Launch TUI (indexes [dir] live if provided)\n"
+              << "  igris [url]                        Launch Igris Browser (real WebView2 Chromium window on Windows)\n"
+              << "  igris gui [url]                    Explicitly launch the WebView2 desktop browser\n"
+              << "  igris tui [dir] [options]          Launch the fast terminal TUI browser\n"
+              << "  igris mcp                          Start the MCP JSON-RPC 2.0 stdio server\n"
               << "  igris index <dir> [options]        Build a local BM25 index from <dir>\n"
               << "  igris search <query> [options]     Search the local index\n"
               << "  igris web <query>                  Search DuckDuckGo from the CLI\n"
@@ -543,13 +547,24 @@ int cmd_mcp() {
 int main(int argc, char** argv) {
     try {
         if (argc < 2) {
-            return cmd_tui(argc, argv);
+            const int rc = igris::gui::run_webview_browser("https://duckduckgo.com");
+            if (rc == -1) return cmd_tui(argc, argv);
+            return rc;
         }
 
         const std::string cmd = argv[1];
         if (cmd == "help" || cmd == "-h" || cmd == "--help") {
             print_usage();
             return 0;
+        }
+        if (cmd == "gui") {
+            const std::string url = (argc >= 3) ? argv[2] : "https://duckduckgo.com";
+            const int rc = igris::gui::run_webview_browser(url);
+            if (rc == -1) {
+                std::cerr << "Native WebView backend unavailable on this build; falling back to TUI.\n";
+                return cmd_tui(argc, argv);
+            }
+            return rc;
         }
         if (cmd == "tui") {
             return cmd_tui(argc, argv);
@@ -575,6 +590,11 @@ int main(int argc, char** argv) {
         if (cmd == "mcp") {
             return cmd_mcp();
         }
+#ifdef _WIN32
+        if (scout::looks_like_url(cmd)) {
+            return igris::gui::run_webview_browser(cmd);
+        }
+#endif
 
         std::cerr << "Unknown command: " << cmd << "\n\n";
         print_usage();

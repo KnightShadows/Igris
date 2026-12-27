@@ -26,6 +26,10 @@ try {
     }
 
     Copy-Item -Path $ExePath -Destination (Join-Path $InstallDir "igris.exe") -Force
+    $LoaderPath = Join-Path $TempDir "WebView2Loader.dll"
+    if (Test-Path $LoaderPath) {
+        Copy-Item -Path $LoaderPath -Destination (Join-Path $InstallDir "WebView2Loader.dll") -Force
+    }
 
     # Add install directory to the User PATH if missing
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
