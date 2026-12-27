@@ -1,0 +1,12 @@
+[package]
+name = "igris"
+version = "0.2.0"
+cxx-std = "c++20"
+type = "executable"
+
+[dependencies]
+
+[dev-dependencies]
+
+[build]
+system = "cmake"

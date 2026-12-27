@@ -1,0 +1,585 @@
+#include "browser_engine.hpp"
+#include "ddg.hpp"
+#include "index.hpp"
+#include "indexer.hpp"
+#include "tui.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+
+constexpr const char* kDefaultIndexFile = ".igris.idx";
+
+namespace ansi {
+constexpr const char* Reset = "\x1b[0m";
+constexpr const char* Bold = "\x1b[1m";
+constexpr const char* Dim = "\x1b[2m";
+constexpr const char* Cyan = "\x1b[36m";
+constexpr const char* Green = "\x1b[32m";
+constexpr const char* Yellow = "\x1b[33m";
+constexpr const char* Red = "\x1b[31m";
+} // namespace ansi
+
+std::string paint(const std::string& text, const char* code, bool color) {
+    if (!color) {
+        return text;
+    }
+    return std::string(code) + text + ansi::Reset;
+}
+
+std::unordered_set<std::string> parse_extensions(const std::string& csv) {
+    std::unordered_set<std::string> exts;
+    std::istringstream iss(csv);
+    std::string item;
+    while (std::getline(iss, item, ',')) {
+        if (item.empty()) {
+            continue;
+        }
+        if (item.front() != '.') {
+            item.insert(item.begin(), '.');
+        }
+        for (char& c : item) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        exts.insert(std::move(item));
+    }
+    return exts;
+}
+
+void print_usage() {
+    std::cout << "Igris Browser - fast C++20 terminal web browser & search engine\n\n"
+              << "Usage:\n"
+              << "  igris                              Launch Igris Browser TUI\n"
+              << "  igris tui [dir] [options]          Launch TUI (indexes [dir] live if provided)\n"
+              << "  igris index <dir> [options]        Build a local BM25 index from <dir>\n"
+              << "  igris search <query> [options]     Search the local index\n"
+              << "  igris web <query>                  Search DuckDuckGo from the CLI\n"
+              << "  igris repl [options]               Start a line-based search shell\n"
+              << "  igris stats [options]              Show local index statistics\n"
+              << "  igris bench [options]              Benchmark local query latency (avg, p99, QPS)\n"
+              << "  igris help                         Show this help message\n\n"
+              << "Common options:\n"
+              << "  -i, --index <file>   Index file path (default: .igris.idx)\n"
+              << "      --no-color       Disable ANSI color highlighting\n\n"
+              << "Index options:\n"
+              << "  -e, --ext <list>     Comma-separated extensions (e.g. md,txt,cpp,hpp)\n"
+              << "      --max-mb <n>     Skip files larger than <n> MB (default: 2)\n\n"
+              << "Search options:\n"
+              << "  -n, --limit <k>      Maximum results to show (default: 10)\n"
+              << "      --or             Match any query term instead of all terms\n\n"
+              << "Query syntax:\n"
+              << "  word1 word2          Match documents containing both (AND mode)\n"
+              << "  word1 OR word2       Match documents containing either\n"
+              << "  \"exact phrase\"       Match adjacent tokens in exact order\n"
+              << "  pref*                Prefix wildcard expansion\n"
+              << "  -word                Exclude documents containing word\n";
+}
+
+void print_results(const std::vector<scout::SearchResult>& results,
+                   const std::string& query,
+                   double elapsed_ms,
+                   bool color) {
+    if (results.empty()) {
+        std::cout << paint("No results", ansi::Yellow, color)
+                  << " for \"" << query << "\" ("
+                  << std::fixed << std::setprecision(2) << elapsed_ms << " ms)\n";
+        return;
+    }
+
+    std::cout << paint(std::to_string(results.size()) + " result(s)", ansi::Green, color)
+              << " for \"" << query << "\" in "
+              << std::fixed << std::setprecision(2) << elapsed_ms << " ms\n\n";
+
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const auto& r = results[i];
+        std::ostringstream score_ss;
+        score_ss << std::fixed << std::setprecision(3) << r.score;
+
+        std::cout << paint("[" + std::to_string(i + 1) + "]", ansi::Bold, color) << " "
+                  << paint(r.title, ansi::Cyan, color) << "  "
+                  << paint("score=" + score_ss.str(), ansi::Dim, color) << "\n"
+                  << "    " << paint(r.path, ansi::Green, color) << "\n";
+
+        const auto snippet = scout::extract_snippet(r.path, r.matched_terms, color);
+        if (!snippet.text.empty()) {
+            std::cout << "    "
+                      << paint("L" + std::to_string(snippet.line_number) + ":", ansi::Dim, color)
+                      << " " << snippet.text << "\n";
+        }
+        std::cout << "\n";
+    }
+}
+
+void run_query(const scout::InvertedIndex& idx,
+               const std::string& query,
+               const scout::SearchOptions& opts,
+               bool color) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto results = idx.search(query, opts);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    print_results(results, query, ms, color);
+}
+
+int cmd_index(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Error: missing directory path.\nUsage: scout index <dir> [-i file] [-e md,txt]\n";
+        return 1;
+    }
+
+    std::string dir = argv[2];
+    std::string index_path = kDefaultIndexFile;
+    scout::IndexBuildOptions opts;
+
+    for (int i = 3; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-e" || arg == "--ext") && i + 1 < argc) {
+            opts.extensions = parse_extensions(argv[++i]);
+        } else if (arg == "--max-mb" && i + 1 < argc) {
+            const double mb = std::stod(argv[++i]);
+            if (mb > 0) {
+                opts.max_file_bytes = static_cast<std::size_t>(mb * 1024.0 * 1024.0);
+            }
+        } else if (arg == "--no-color") {
+            // accepted for consistency
+        } else {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    if (!std::filesystem::exists(dir)) {
+        std::cerr << "Error: path does not exist: " << dir << "\n";
+        return 1;
+    }
+
+    scout::InvertedIndex idx;
+    const auto summary = scout::index_directory(idx, dir, opts);
+    idx.save(index_path);
+
+    const auto st = idx.stats();
+    std::cout << "Indexed " << summary.files_indexed << " file(s) ("
+              << summary.files_skipped << " skipped) in "
+              << std::fixed << std::setprecision(2) << summary.elapsed_ms << " ms\n"
+              << "  Unique terms : " << st.unique_terms << "\n"
+              << "  Total tokens : " << st.total_tokens << "\n"
+              << "  Avg doc len  : " << std::setprecision(1) << st.avg_doc_length << " tokens\n"
+              << "  Saved index  : " << index_path << "\n";
+    return 0;
+}
+
+int cmd_search(int argc, char** argv) {
+    std::string index_path = kDefaultIndexFile;
+    scout::SearchOptions opts;
+    bool color = true;
+    std::vector<std::string> query_parts;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-n" || arg == "--limit") && i + 1 < argc) {
+            opts.limit = static_cast<std::size_t>(std::max(1, std::stoi(argv[++i])));
+        } else if (arg == "--or") {
+            opts.mode = scout::QueryMode::Or;
+        } else if (arg == "--no-color") {
+            color = false;
+        } else {
+            query_parts.push_back(std::move(arg));
+        }
+    }
+
+    if (query_parts.empty()) {
+        std::cerr << "Error: missing search query.\nUsage: scout search <query> [-i file] [-n limit]\n";
+        return 1;
+    }
+
+    std::string query;
+    for (std::size_t i = 0; i < query_parts.size(); ++i) {
+        if (i > 0) {
+            query += ' ';
+        }
+        query += query_parts[i];
+    }
+
+    const auto idx = scout::InvertedIndex::load(index_path);
+    run_query(idx, query, opts, color);
+    return 0;
+}
+
+int cmd_repl(int argc, char** argv) {
+    std::string index_path = kDefaultIndexFile;
+    scout::SearchOptions opts;
+    bool color = true;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-n" || arg == "--limit") && i + 1 < argc) {
+            opts.limit = static_cast<std::size_t>(std::max(1, std::stoi(argv[++i])));
+        } else if (arg == "--or") {
+            opts.mode = scout::QueryMode::Or;
+        } else if (arg == "--no-color") {
+            color = false;
+        } else {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    const auto idx = scout::InvertedIndex::load(index_path);
+    const auto st = idx.stats();
+    std::cout << paint("scout REPL", ansi::Bold, color)
+              << " (" << st.doc_count << " docs, " << st.unique_terms << " terms)\n"
+              << "Type a query, or :stats, :quit\n\n";
+
+    std::string line;
+    while (true) {
+        std::cout << paint("scout> ", ansi::Cyan, color) << std::flush;
+        if (!std::getline(std::cin, line)) {
+            break;
+        }
+        if (line == ":quit" || line == ":q" || line == "exit" || line == "quit") {
+            break;
+        }
+        if (line == ":stats") {
+            const auto s = idx.stats();
+            std::cout << "Docs: " << s.doc_count
+                      << ", Unique terms: " << s.unique_terms
+                      << ", Tokens: " << s.total_tokens
+                      << ", Avg len: " << std::fixed << std::setprecision(1) << s.avg_doc_length << "\n\n";
+            continue;
+        }
+        if (line.find_first_not_of(" \t\r\n") == std::string::npos) {
+            continue;
+        }
+        run_query(idx, line, opts, color);
+    }
+    return 0;
+}
+
+int cmd_tui(int argc, char** argv) {
+    std::string index_path = kDefaultIndexFile;
+    std::string target_dir;
+    scout::IndexBuildOptions build_opts;
+    scout::TuiOptions tui_opts;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-e" || arg == "--ext") && i + 1 < argc) {
+            build_opts.extensions = parse_extensions(argv[++i]);
+        } else if ((arg == "-n" || arg == "--limit") && i + 1 < argc) {
+            tui_opts.max_results = static_cast<std::size_t>(std::max(1, std::stoi(argv[++i])));
+        } else if (arg == "--or") {
+            tui_opts.initial_mode = scout::QueryMode::Or;
+        } else if (!arg.empty() && arg[0] != '-') {
+            target_dir = std::move(arg);
+        } else {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    scout::InvertedIndex idx;
+    if (!target_dir.empty()) {
+        if (!std::filesystem::exists(target_dir)) {
+            std::cerr << "Error: path does not exist: " << target_dir << "\n";
+            return 1;
+        }
+        scout::index_directory(idx, target_dir, build_opts);
+        tui_opts.source_label = target_dir;
+    } else if (std::filesystem::exists(index_path)) {
+        idx = scout::InvertedIndex::load(index_path);
+        tui_opts.source_label = index_path;
+    } else {
+        scout::index_directory(idx, ".", build_opts);
+        tui_opts.source_label = ".";
+    }
+
+    return scout::run_tui(idx, tui_opts);
+}
+
+int cmd_bench(int argc, char** argv) {
+    std::string index_path = kDefaultIndexFile;
+    int iterations = 10000;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-n" || arg == "--iters") && i + 1 < argc) {
+            iterations = std::max(100, std::stoi(argv[++i]));
+        } else {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    const auto idx = scout::InvertedIndex::load(index_path);
+    const std::vector<std::string> queries = {
+        "search",
+        "bm25 ranking",
+        "\"inverted index\"",
+        "ber*",
+        "search -ranking",
+        "ranking OR beru"
+    };
+
+    std::vector<double> samples_us;
+    samples_us.reserve(static_cast<std::size_t>(iterations));
+    scout::SearchOptions opts;
+    opts.limit = 10;
+
+    std::size_t total_hits = 0;
+    const auto bench_start = std::chrono::steady_clock::now();
+    for (int i = 0; i < iterations; ++i) {
+        const auto& q = queries[static_cast<std::size_t>(i) % queries.size()];
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto res = idx.search(q, opts);
+        const auto t1 = std::chrono::steady_clock::now();
+        total_hits += res.size();
+        samples_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+    }
+    const auto bench_end = std::chrono::steady_clock::now();
+    const double total_s = std::chrono::duration<double>(bench_end - bench_start).count();
+
+    std::sort(samples_us.begin(), samples_us.end());
+    double sum_us = 0.0;
+    for (double s : samples_us) sum_us += s;
+    const double avg_us = sum_us / static_cast<double>(samples_us.size());
+    const double p50_us = samples_us[samples_us.size() / 2];
+    const double p99_us = samples_us[(samples_us.size() * 99) / 100];
+    const double qps = total_s > 0.0 ? static_cast<double>(iterations) / total_s : 0.0;
+
+    std::cout << "scout benchmark (" << iterations << " queries over "
+              << idx.stats().doc_count << " docs, " << idx.stats().unique_terms << " terms)\n"
+              << "  Throughput : " << std::fixed << std::setprecision(0) << qps << " queries/sec\n"
+              << "  Avg        : " << std::setprecision(2) << avg_us << " us\n"
+              << "  p50        : " << p50_us << " us\n"
+              << "  p99        : " << p99_us << " us\n"
+              << "  Total hits : " << total_hits << "\n";
+    return 0;
+}
+
+int cmd_web(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Error: missing search query.\nUsage: igris web <query>\n";
+        return 1;
+    }
+    std::string query;
+    for (int i = 2; i < argc; ++i) {
+        if (i > 2) query += ' ';
+        query += argv[i];
+    }
+    const auto resp = scout::search_duckduckgo(query);
+    if (!resp.error.empty()) {
+        std::cerr << "Error: " << resp.error << " (HTTP " << resp.status_code << ")\n";
+        return 1;
+    }
+    std::cout << resp.results.size() << " DuckDuckGo result(s) for \"" << query
+              << "\" in " << std::fixed << std::setprecision(1) << resp.elapsed_ms << " ms"
+              << " (HTTP " << resp.status_code << ")\n\n";
+    for (std::size_t i = 0; i < resp.results.size() && i < 10; ++i) {
+        const auto& r = resp.results[i];
+        std::cout << "[" << (i + 1) << "] " << r.title << "\n"
+                  << "    " << r.url << "\n";
+        if (!r.snippet.empty()) {
+            std::cout << "    " << r.snippet << "\n";
+        }
+        std::cout << "\n";
+    }
+    return 0;
+}
+
+int cmd_stats(int argc, char** argv) {
+    std::string index_path = kDefaultIndexFile;
+    std::size_t top_k = 15;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-i" || arg == "--index") && i + 1 < argc) {
+            index_path = argv[++i];
+        } else if ((arg == "-n" || arg == "--top") && i + 1 < argc) {
+            top_k = static_cast<std::size_t>(std::max(1, std::stoi(argv[++i])));
+        } else if (arg == "--no-color") {
+            // ignored
+        } else {
+            std::cerr << "Unknown option: " << arg << "\n";
+            return 1;
+        }
+    }
+
+    const auto idx = scout::InvertedIndex::load(index_path);
+    const auto st = idx.stats();
+    std::cout << "Index file   : " << index_path << "\n"
+              << "Documents    : " << st.doc_count << "\n"
+              << "Unique terms : " << st.unique_terms << "\n"
+              << "Total tokens : " << st.total_tokens << "\n"
+              << "Total bytes  : " << st.total_bytes << "\n"
+              << "Avg doc len  : " << std::fixed << std::setprecision(1) << st.avg_doc_length << "\n\n"
+              << "Top terms by document frequency:\n";
+    for (const auto& [term, df] : idx.top_terms(top_k)) {
+        std::cout << "  " << std::left << std::setw(20) << term << " " << df << " doc(s)\n";
+    }
+    return 0;
+}
+
+int cmd_mcp() {
+    scout::BrowserEngine engine;
+    engine.load_state();
+
+    auto find_json_val = [](const std::string& line, const std::string& key) -> std::string {
+        const std::string needle = "\"" + key + "\":";
+        const auto pos = line.find(needle);
+        if (pos == std::string::npos) return "";
+        std::size_t i = pos + needle.size();
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (i >= line.size()) return "";
+        if (line[i] == '"') {
+            ++i;
+            std::string out;
+            while (i < line.size() && line[i] != '"') {
+                if (line[i] == '\\' && i + 1 < line.size()) { out.push_back(line[i + 1]); i += 2; continue; }
+                out.push_back(line[i++]);
+            }
+            return out;
+        }
+        std::size_t end = i;
+        while (end < line.size() && line[end] != ',' && line[end] != '}' && line[end] != ' ') ++end;
+        return line.substr(i, end - i);
+    };
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        const std::string id = find_json_val(line, "id");
+        const std::string id_out = id.empty() ? "null" : id;
+
+        if (line.find("\"initialize\"") != std::string::npos) {
+            std::cout << "{\"jsonrpc\":\"2.0\",\"id\":" << id_out
+                      << ",\"result\":{\"protocolVersion\":\"2024-11-05\","
+                      << "\"capabilities\":{\"tools\":{}},"
+                      << "\"serverInfo\":{\"name\":\"igris-browser\",\"version\":\"0.3.0\"}}}\n"
+                      << std::flush;
+        } else if (line.find("\"tools/list\"") != std::string::npos) {
+            std::cout << "{\"jsonrpc\":\"2.0\",\"id\":" << id_out
+                      << ",\"result\":{\"tools\":["
+                      << "{\"name\":\"igris_navigate\",\"description\":\"Fetch and render a URL with ad-blocking, cookies, and caching.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}},"
+                      << "{\"name\":\"igris_search\",\"description\":\"Search the web using DuckDuckGo index.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},"
+                      << "{\"name\":\"igris_bookmarks\",\"description\":\"List saved bookmarks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                      << "{\"name\":\"igris_history\",\"description\":\"List persistent browsing history.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                      << "{\"name\":\"igris_downloads\",\"description\":\"List downloaded/saved pages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                      << "{\"name\":\"igris_status\",\"description\":\"Get cache, cookie, and ad-block shield stats.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+                      << "]}}\n" << std::flush;
+        } else if (line.find("\"tools/call\"") != std::string::npos) {
+            const std::string tool = find_json_val(line, "name");
+            std::string text;
+            if (tool == "igris_navigate") {
+                const std::string url = find_json_val(line, "url");
+                const auto r = engine.navigate(url, 88, false, false);
+                if (!r.error.empty()) {
+                    text = "Error: " + r.error;
+                } else {
+                    text = r.page.title + "\n" + r.url + "\n\n";
+                    for (std::size_t i = 0; i < r.page.lines.size() && i < 120; ++i) {
+                        text += r.page.lines[i].text + "\n";
+                    }
+                }
+            } else if (tool == "igris_search") {
+                const std::string q = find_json_val(line, "query");
+                const auto r = engine.search_web(q, false, false);
+                if (!r.error.empty()) {
+                    text = "Error: " + r.error;
+                } else {
+                    for (std::size_t i = 0; i < r.results.size() && i < 10; ++i) {
+                        text += "[" + std::to_string(i + 1) + "] " + r.results[i].title + "\n    " +
+                                r.results[i].url + "\n    " + r.results[i].snippet + "\n\n";
+                    }
+                }
+            } else if (tool == "igris_bookmarks") {
+                for (const auto& b : engine.bookmarks()) text += b.title + " -> " + b.url + "\n";
+                if (text.empty()) text = "No bookmarks saved.";
+            } else if (tool == "igris_history") {
+                for (const auto& h : engine.history()) text += (h.is_url ? "[web] " : "[qry] ") + h.title + " -> " + h.target + "\n";
+                if (text.empty()) text = "No history recorded.";
+            } else if (tool == "igris_downloads") {
+                for (const auto& d : engine.downloads()) text += d.filename + " (" + std::to_string(d.bytes) + " bytes) <- " + d.url + "\n";
+                if (text.empty()) text = "No downloads saved.";
+            } else if (tool == "igris_status") {
+                text = "bookmarks=" + std::to_string(engine.bookmarks().size()) +
+                       " history=" + std::to_string(engine.history().size()) +
+                       " cookies=" + std::to_string(engine.cookies().size()) +
+                       " cached_pages=" + std::to_string(engine.cached_pages()) +
+                       " ads_blocked=" + std::to_string(engine.blocked_count());
+            } else {
+                text = "Unknown tool: " + tool;
+            }
+            std::cout << "{\"jsonrpc\":\"2.0\",\"id\":" << id_out
+                      << ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\""
+                      << scout::BrowserEngine::json_escape(text) << "\"}]}}\n"
+                      << std::flush;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc < 2) {
+            return cmd_tui(argc, argv);
+        }
+
+        const std::string cmd = argv[1];
+        if (cmd == "help" || cmd == "-h" || cmd == "--help") {
+            print_usage();
+            return 0;
+        }
+        if (cmd == "tui") {
+            return cmd_tui(argc, argv);
+        }
+        if (cmd == "index") {
+            return cmd_index(argc, argv);
+        }
+        if (cmd == "search") {
+            return cmd_search(argc, argv);
+        }
+        if (cmd == "web") {
+            return cmd_web(argc, argv);
+        }
+        if (cmd == "repl") {
+            return cmd_repl(argc, argv);
+        }
+        if (cmd == "stats") {
+            return cmd_stats(argc, argv);
+        }
+        if (cmd == "bench") {
+            return cmd_bench(argc, argv);
+        }
+        if (cmd == "mcp") {
+            return cmd_mcp();
+        }
+
+        std::cerr << "Unknown command: " << cmd << "\n\n";
+        print_usage();
+        return 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error: " << ex.what() << "\n";
+        return 1;
+    }
+}
