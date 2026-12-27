@@ -12,6 +12,20 @@ A fast, zero-dependency C++20 terminal web browser and search engine built with 
 - **In-page Find** (`Ctrl+F` or `/`), **Mouse wheel & click support**, **Save Page** (`Ctrl+S`), and **Copy URL** (`Ctrl+Y`)
 - **Single-pass HTML-to-terminal renderer** with numbered clickable links
 
+## Quick Install (One Command)
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/KnightShadows/Igris-Browser/main/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/KnightShadows/Igris-Browser/main/install.sh | sh
+```
+
+After installing, run `igris` in your terminal to launch.
+
 ## Build & Run (with Beru)
 ```powershell
 # Memory safety audit
