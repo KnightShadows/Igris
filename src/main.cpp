@@ -66,6 +66,7 @@ void print_usage() {
               << "  igris mcp                          Start the MCP JSON-RPC 2.0 stdio server\n"
               << "  igris play <url|file> [options]    Play video inside terminal (--graphics auto|sixel|kitty|halfblock)\n"
               << "  igris caps                         Show detected terminal graphics protocol\n"
+              << "  igris setup                        Check & configure media/graphics prerequisites\n"
               << "  igris index <dir> [options]        Build a local BM25 index from <dir>\n"
               << "  igris search <query> [options]     Search the local index\n"
               << "  igris web <query>                  Search DuckDuckGo from the CLI\n"
@@ -580,6 +581,51 @@ int main(int argc, char** argv) {
         }
         if (cmd == "mcp") {
             return cmd_mcp();
+        }
+        if (cmd == "setup") {
+            std::cout << "\n=== Igris Browser Setup ===\n\n";
+            const auto proto = igris::graphics::detect_graphics_protocol();
+            std::cout << "  graphics         [OK]     " << igris::graphics::protocol_name(proto) << "\n";
+
+            auto check_cmd = [](const char* c) { return std::system(c) == 0; };
+#ifdef _WIN32
+            const bool has_ffmpeg = check_cmd("ffmpeg -version >nul 2>&1");
+            const bool has_ffplay = check_cmd("ffplay -version >nul 2>&1");
+            const bool has_mpv    = check_cmd("mpv --version >nul 2>&1");
+            const char* up = std::getenv("USERPROFILE");
+            const std::string local_ytdlp = up ? (std::string(up) + "\\.igris\\bin\\yt-dlp.exe") : "";
+            bool has_local_ytdlp = !local_ytdlp.empty() && std::filesystem::exists(local_ytdlp);
+            bool has_path_ytdlp = check_cmd("yt-dlp --version >nul 2>&1");
+#else
+            const bool has_ffmpeg = check_cmd("ffmpeg -version >/dev/null 2>&1");
+            const bool has_ffplay = check_cmd("ffplay -version >/dev/null 2>&1");
+            const bool has_mpv    = check_cmd("mpv --version >/dev/null 2>&1");
+            bool has_local_ytdlp = false;
+            bool has_path_ytdlp = check_cmd("yt-dlp --version >/dev/null 2>&1");
+#endif
+            std::cout << "  ffmpeg           " << (has_ffmpeg ? "[OK]     found\n" : "[MISSING] install via winget/apt/brew\n");
+            std::cout << "  ffplay           " << (has_ffplay ? "[OK]     found\n" : "[WARN]   optional external audio/video player\n");
+            std::cout << "  mpv              " << (has_mpv    ? "[OK]     found\n" : "[WARN]   optional external player\n");
+            std::cout << "  yt-dlp           "
+                      << (has_local_ytdlp ? "[OK]     " + local_ytdlp + "\n"
+                          : (has_path_ytdlp ? "[OK]     found on PATH\n"
+                                            : "[MISSING] downloading standalone yt-dlp...\n"));
+#ifdef _WIN32
+            if (!has_local_ytdlp && !has_path_ytdlp && !local_ytdlp.empty()) {
+                std::filesystem::create_directories(std::filesystem::path(local_ytdlp).parent_path());
+                const std::string dl_cmd =
+                    "powershell -NoProfile -Command \"Invoke-WebRequest -Uri "
+                    "'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' "
+                    "-OutFile '" + local_ytdlp + "' -UseBasicParsing\"";
+                if (std::system(dl_cmd.c_str()) == 0 && std::filesystem::exists(local_ytdlp)) {
+                    std::cout << "  yt-dlp           [OK]     installed to " << local_ytdlp << "\n";
+                } else {
+                    std::cout << "  yt-dlp           [FAIL]   download failed (run: winget install yt-dlp.yt-dlp)\n";
+                }
+            }
+#endif
+            std::cout << "\nDone! Run 'igris' to launch, or 'igris play <url|file>' to play video.\n";
+            return 0;
         }
         if (cmd == "caps") {
             const auto proto = igris::graphics::detect_graphics_protocol();

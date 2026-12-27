@@ -99,7 +99,15 @@ std::string resolve_stream_url(const std::string& url) {
     }
 
     const std::string safe = sanitize_url_for_cmd(url);
-    const std::string cmd = "yt-dlp --no-warnings -f \"best[height<=360]/best\" -g \"" + safe + "\" 2>nul";
+    // Prefer standalone yt-dlp bundled by `igris setup` in %USERPROFILE%\.igris\bin
+    std::string ytdlp_bin = "yt-dlp";
+    if (const char* up = std::getenv("USERPROFILE")) {
+        const std::string local = std::string(up) + "\\.igris\\bin\\yt-dlp.exe";
+        if (GetFileAttributesA(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            ytdlp_bin = "\"" + local + "\"";
+        }
+    }
+    const std::string cmd = ytdlp_bin + " --no-warnings -f \"18/bv*[height<=360]/bv*/b\" -g \"" + safe + "\" 2>nul";
     FILE* pipe = _popen(cmd.c_str(), "r");
     if (!pipe) return "";
 
