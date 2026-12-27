@@ -47,15 +47,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libspdlog-dev libsqlite3-dev libwebkit2gtk-4.1-dev pkg-config
-
-      - name: Download WebView2 SDK (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force third_party/webview2 | Out-Null
-          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile third_party/webview2/webview2.zip -UseBasicParsing
-          Expand-Archive -Path third_party/webview2/webview2.zip -DestinationPath third_party/webview2 -Force
+          sudo apt-get install -y libspdlog-dev libsqlite3-dev
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -82,7 +74,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build-release/igris.exe dist/
-          if (Test-Path build-release/WebView2Loader.dll) { Copy-Item build-release/WebView2Loader.dll dist/ }
           Copy-Item igris.bat, README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }} -Force
 

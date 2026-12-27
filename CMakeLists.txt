@@ -77,35 +77,8 @@ if(WIN32)
     target_link_libraries(scout_core PUBLIC winhttp gdiplus ole32)
 endif()
 
-add_executable(igris src/main.cpp src/tui.cpp src/webview_browser.cpp)
+add_executable(igris src/main.cpp src/tui.cpp)
 target_link_libraries(igris PRIVATE scout_core)
-
-if(WIN32)
-    set(WEBVIEW2_INCLUDE "${CMAKE_SOURCE_DIR}/third_party/webview2/build/native/include")
-    set(WEBVIEW2_LOADER "${CMAKE_SOURCE_DIR}/third_party/webview2/build/native/x64/WebView2Loader.dll")
-    if(EXISTS "${WEBVIEW2_INCLUDE}/WebView2.h")
-        target_include_directories(igris PRIVATE "${WEBVIEW2_INCLUDE}")
-    endif()
-    target_link_libraries(igris PRIVATE dwmapi)
-    if(EXISTS "${WEBVIEW2_LOADER}")
-        add_custom_command(TARGET igris POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${WEBVIEW2_LOADER}"
-                "$<TARGET_FILE_DIR:igris>/WebView2Loader.dll"
-        )
-    endif()
-elseif(UNIX AND NOT APPLE)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(WEBKIT2GTK QUIET webkit2gtk-4.1)
-        if(WEBKIT2GTK_FOUND)
-            target_compile_definitions(igris PRIVATE IGRIS_HAS_WEBKITGTK=1)
-            target_include_directories(igris PRIVATE ${WEBKIT2GTK_INCLUDE_DIRS})
-            target_link_libraries(igris PRIVATE ${WEBKIT2GTK_LIBRARIES})
-            target_compile_options(igris PRIVATE ${WEBKIT2GTK_CFLAGS_OTHER})
-        endif()
-    endif()
-endif()
 
 if(COMMAND beru_link_dependencies)
     beru_link_dependencies(igris)
