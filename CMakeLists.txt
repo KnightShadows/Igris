@@ -5,15 +5,34 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+option(IGRIS_NATIVE_ARCH "Optimize for the host CPU architecture (-march=native)" OFF)
+option(IGRIS_STATIC_MINGW "Link libstdc++/libgcc/winpthread statically on MinGW" ON)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_compile_options(
         $<$<CONFIG:Release>:-O3>
-        $<$<CONFIG:Release>:-march=native>
         $<$<CONFIG:Release>:-DNDEBUG>
         $<$<CONFIG:Release>:-flto=auto>
         $<$<CONFIG:Release>:-funroll-loops>
     )
     add_link_options($<$<CONFIG:Release>:-flto=auto>)
+    if(IGRIS_NATIVE_ARCH)
+        add_compile_options($<$<CONFIG:Release>:-march=native>)
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(
+        $<$<CONFIG:Release>:-O3>
+        $<$<CONFIG:Release>:-DNDEBUG>
+        $<$<CONFIG:Release>:-flto>
+    )
+    add_link_options($<$<CONFIG:Release>:-flto>)
+    if(IGRIS_NATIVE_ARCH)
+        add_compile_options($<$<CONFIG:Release>:-march=native>)
+    endif()
+endif()
+
+if(MINGW AND IGRIS_STATIC_MINGW)
+    add_link_options(-static -static-libgcc -static-libstdc++)
 endif()
 
 add_library(scout_core STATIC

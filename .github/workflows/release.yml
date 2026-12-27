@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -45,14 +47,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-release
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DIGRIS_NATIVE_ARCH=OFF -DIGRIS_STATIC_MINGW=ON
+          cmake --build build-release --parallel
           ctest --test-dir build-release --output-on-failure
 
       - name: Configure & Build (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
-          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DIGRIS_NATIVE_ARCH=OFF
           cmake --build build-release --parallel
           ctest --test-dir build-release --output-on-failure
 
@@ -63,7 +65,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build-release/igris.exe dist/
           Copy-Item igris.bat, README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }}
+          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }} -Force
 
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
@@ -77,17 +79,24 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.archive }}
+          if-no-files-found: error
 
   release:
+    name: Publish GitHub Release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh artifacts
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
