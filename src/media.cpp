@@ -2,14 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <conio.h>
 #include <objidl.h>
 #include <shellapi.h>
 #include <gdiplus.h>
@@ -46,6 +49,34 @@ inline void append_u8(std::string& out, int v) {
     }
 }
 
+void write_stdout_fast(const std::string& data) {
+    if (data.empty()) return;
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    const char* p = data.data();
+    DWORD rem = static_cast<DWORD>(data.size());
+    DWORD written = 0;
+    while (rem > 0) {
+        if (!WriteFile(h, p, rem, &written, nullptr) || written == 0) break;
+        p += written;
+        rem -= written;
+    }
+#else
+    std::fwrite(data.data(), 1, data.size(), stdout);
+    std::fflush(stdout);
+#endif
+}
+
+std::string sanitize_url_for_cmd(const std::string& url) {
+    std::string out;
+    out.reserve(url.size());
+    for (char c : url) {
+        if (c == '"' || c == '\r' || c == '\n' || c == '`') continue;
+        out.push_back(c);
+    }
+    return out;
+}
+
 #ifdef _WIN32
 void ensure_gdiplus() {
     static ULONG_PTR token = 0;
@@ -56,6 +87,29 @@ void ensure_gdiplus() {
             initialized = true;
         }
     }
+}
+
+std::string resolve_stream_url(const std::string& url) {
+    const std::string low = to_lower_str(strip_query_fragment(url));
+    if (low.size() >= 4 && (low.ends_with(".mp4") || low.ends_with(".webm") || low.ends_with(".mkv") || low.ends_with(".mov"))) {
+        return url;
+    }
+
+    const std::string safe = sanitize_url_for_cmd(url);
+    const std::string cmd = "yt-dlp --no-warnings -f \"best[height<=360]/best\" -g \"" + safe + "\" 2>nul";
+    FILE* pipe = _popen(cmd.c_str(), "r");
+    if (!pipe) return "";
+
+    std::string stream_url;
+    char buf[4096];
+    if (std::fgets(buf, sizeof(buf), pipe)) {
+        stream_url = buf;
+        while (!stream_url.empty() && (stream_url.back() == '\r' || stream_url.back() == '\n' || stream_url.back() == ' ')) {
+            stream_url.pop_back();
+        }
+    }
+    _pclose(pipe);
+    return stream_url;
 }
 #endif
 
@@ -133,11 +187,8 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
                 out_width = static_cast<int>(sw);
                 out_height = static_cast<int>(sh);
 
-                // Target pixel dimensions (each terminal row encodes 2 vertical pixels via ▀)
-                const double target_max_w = static_cast<double>(max_cols);
-                const double target_max_h = static_cast<double>(max_rows * 2);
-                const double scale = std::min(target_max_w / static_cast<double>(sw),
-                                              target_max_h / static_cast<double>(sh));
+                const double scale = std::min(static_cast<double>(max_cols) / static_cast<double>(sw),
+                                              static_cast<double>(max_rows * 2) / static_cast<double>(sh));
                 const int dw = std::max(1, static_cast<int>(static_cast<double>(sw) * scale));
                 int dh = std::max(2, static_cast<int>(static_cast<double>(sh) * scale));
                 if (dh % 2 != 0) ++dh;
@@ -145,7 +196,7 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
                 Gdiplus::Bitmap scaled(dw, dh, PixelFormat32bppARGB);
                 Gdiplus::Graphics gfx(&scaled);
                 gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-                gfx.Clear(Gdiplus::Color(255, 13, 14, 19)); // match obsidian page bg
+                gfx.Clear(Gdiplus::Color(255, 13, 14, 19));
                 gfx.DrawImage(&src, 0, 0, dw, dh);
 
                 Gdiplus::Rect rect(0, 0, dw, dh);
@@ -186,7 +237,7 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
                                 append_u8(line, bb); line.push_back('m');
                                 prev_br = br; prev_bg = bg; prev_bb = bb;
                             }
-                            line.append("\u2580"); // upper half block
+                            line.append("\u2580");
                         }
                         line.append("\x1b[0m");
                         rows.push_back(std::move(line));
@@ -202,12 +253,101 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
 #endif
 }
 
+bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows, std::string& out_status) {
+#ifndef _WIN32
+    (void)url; (void)term_cols; (void)term_rows;
+    out_status = "In-terminal video player currently requires Windows yt-dlp + ffmpeg.";
+    return false;
+#else
+    const std::string stream_url = resolve_stream_url(url);
+    if (stream_url.empty()) {
+        out_status = "Could not resolve video stream via yt-dlp. Press Ctrl+O for external player.";
+        return false;
+    }
+
+    const int w = std::max(32, std::min(160, term_cols));
+    const int vh = std::max(16, (term_rows - 2) * 2);
+    const std::string safe_stream = sanitize_url_for_cmd(stream_url);
+    const std::string cmd =
+        "ffmpeg -loglevel quiet -i \"" + safe_stream + "\" -vf \"scale=" +
+        std::to_string(w) + ":" + std::to_string(vh) +
+        ":flags=fast_bilinear\" -r 12 -f rawvideo -pix_fmt rgb24 -";
+
+    FILE* pipe = _popen(cmd.c_str(), "rb");
+    if (!pipe) {
+        out_status = "Failed to launch ffmpeg video stream.";
+        return false;
+    }
+
+    const std::size_t frame_bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(vh) * 3;
+    std::vector<unsigned char> frame(frame_bytes);
+    std::string ansi;
+    ansi.reserve(static_cast<std::size_t>(w * (vh / 2) * 24 + 128));
+
+    write_stdout_fast("\x1b[2J\x1b[?25l");
+    int frames_played = 0;
+
+    while (true) {
+        if (_kbhit()) {
+            const int ch = _getch();
+            if (ch == 'q' || ch == 'Q' || ch == 27 || ch == 3) break;
+        }
+
+        const std::size_t got = std::fread(frame.data(), 1, frame_bytes, pipe);
+        if (got < frame_bytes) break;
+
+        ansi.clear();
+        ansi.append("\x1b[?2026h\x1b[H", 11);
+        for (int y = 0; y < vh; y += 2) {
+            const unsigned char* top = frame.data() + static_cast<std::size_t>(y * w * 3);
+            const unsigned char* bot = frame.data() + static_cast<std::size_t>((y + 1) * w * 3);
+            int prev_tr = -1, prev_tg = -1, prev_tb = -1;
+            int prev_br = -1, prev_bg = -1, prev_bb = -1;
+            for (int x = 0; x < w; ++x) {
+                const int tr = top[x * 3 + 0], tg = top[x * 3 + 1], tb = top[x * 3 + 2];
+                const int br = bot[x * 3 + 0], bg = bot[x * 3 + 1], bb = bot[x * 3 + 2];
+                if (tr != prev_tr || tg != prev_tg || tb != prev_tb) {
+                    ansi.append("\x1b[38;2;");
+                    append_u8(ansi, tr); ansi.push_back(';');
+                    append_u8(ansi, tg); ansi.push_back(';');
+                    append_u8(ansi, tb); ansi.push_back('m');
+                    prev_tr = tr; prev_tg = tg; prev_tb = tb;
+                }
+                if (br != prev_br || bg != prev_bg || bb != prev_bb) {
+                    ansi.append("\x1b[48;2;");
+                    append_u8(ansi, br); ansi.push_back(';');
+                    append_u8(ansi, bg); ansi.push_back(';');
+                    append_u8(ansi, bb); ansi.push_back('m');
+                    prev_br = br; prev_bg = bg; prev_bb = bb;
+                }
+                ansi.append("\u2580");
+            }
+            ansi.append("\x1b[0m\r\n");
+        }
+        ansi.append("\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS PLAYER  |  Press q or Esc to return  \x1b[0m\x1b[K\x1b[?2026l");
+        write_stdout_fast(ansi);
+        ++frames_played;
+    }
+
+    _pclose(pipe);
+    if (frames_played == 0) {
+        out_status = "No video frames decoded. Press Ctrl+O to open externally.";
+        return false;
+    }
+    out_status = "Stopped playback (" + std::to_string(frames_played) + " frames)";
+    return true;
+#endif
+}
+
 std::string play_video_url(const std::string& url) {
 #ifdef _WIN32
-    // Try mpv first for fast native video playback, else fallback to default browser/player.
-    const HINSTANCE res = ShellExecuteA(nullptr, "open", "mpv", url.c_str(), nullptr, SW_SHOWNORMAL);
+    HINSTANCE res = ShellExecuteA(nullptr, "open", "mpv", url.c_str(), nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(res) > 32) {
         return "Playing video in mpv: " + url;
+    }
+    res = ShellExecuteA(nullptr, "open", "ffplay", ("-autoexit \"" + url + "\"").c_str(), nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(res) > 32) {
+        return "Playing video in ffplay: " + url;
     }
     ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return "Opened video in default player/browser: " + url;

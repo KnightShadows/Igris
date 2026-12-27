@@ -43,7 +43,7 @@ enum class KeyType {
     Up, Down, Left, Right, Home, End, PageUp, PageDown,
     AltLeft, AltRight,
     CtrlL, CtrlU, CtrlT, CtrlW, CtrlTab, CtrlQ, CtrlC, CtrlR,
-    CtrlD, CtrlB, CtrlH, CtrlF, CtrlS, CtrlY, CtrlO,
+    CtrlD, CtrlB, CtrlH, CtrlF, CtrlS, CtrlY, CtrlO, CtrlP,
     WheelUp, WheelDown, MouseClick,
     Resize
 };
@@ -182,6 +182,7 @@ public:
                     case 'S': return KeyEvent{KeyType::CtrlS, 0};
                     case 'Y': return KeyEvent{KeyType::CtrlY, 0};
                     case 'O': return KeyEvent{KeyType::CtrlO, 0};
+                    case 'P': return KeyEvent{KeyType::CtrlP, 0};
                     default: break;
                 }
             }
@@ -1327,6 +1328,7 @@ void render_tui(const TerminalGuard& term,
         add_key("Enter", "Go");
         add_key("Tab", kind == PageKind::Web ? "Link" : "DDG/Local");
         add_key("Ctrl+L", "URL");
+        add_key("Ctrl+P", "Play");
         add_key("Ctrl+O", "Open");
         add_key("Ctrl+F", "Find");
         add_key("Ctrl+D", "Save");
@@ -1467,6 +1469,16 @@ int run_tui(const InvertedIndex& index, const TuiOptions& opts) {
                         state.toast = "External open only configured on Windows";
 #endif
                     }
+                }
+                break;
+            case KeyType::CtrlP:
+                if (tab.current().kind == PageKind::Web && !tab.current().url.empty()) {
+                    const TermSize ts = term.size();
+                    show_loading("Resolving stream & launching in-terminal player (press q to stop)...");
+                    std::string status;
+                    play_video_in_terminal(tab.current().url, ts.cols, ts.rows, status);
+                    state.toast = status;
+                    prev_frame.clear();
                 }
                 break;
             case KeyType::WheelUp:
