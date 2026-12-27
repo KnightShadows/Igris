@@ -66,6 +66,11 @@ endif()
 
 if(COMMAND beru_link_dependencies)
     beru_link_dependencies(scout_core)
+else()
+    find_package(spdlog QUIET)
+    if(spdlog_FOUND)
+        target_link_libraries(scout_core PUBLIC spdlog::spdlog)
+    endif()
 endif()
 
 if(WIN32)
