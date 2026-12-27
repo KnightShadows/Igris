@@ -1,7 +1,12 @@
 #include "browser_engine.hpp"
+#include "css.hpp"
 #include "ddg.hpp"
+#include "display_list.hpp"
+#include "dom.hpp"
 #include "html.hpp"
 #include "index.hpp"
+#include "layout.hpp"
+#include "storage.hpp"
 #include "media.hpp"
 #include "tokenizer.hpp"
 #include "net.hpp"
@@ -191,6 +196,77 @@ static void test_browser_engine() {
     assert(eng.blocked_count() == 1);
 }
 
+static void test_sqlite_storage() {
+    igris::storage::BrowserStore store(":memory:");
+    assert(store.is_open());
+
+    assert(store.upsert_bookmark("Example", "https://example.com"));
+    assert(store.upsert_bookmark("Example Updated", "https://example.com"));
+    auto bms = store.list_bookmarks();
+    assert(bms.size() == 1 && bms[0].title == "Example Updated");
+    assert(store.remove_bookmark("https://example.com"));
+    assert(store.list_bookmarks().empty());
+
+    assert(store.add_history("Search", "solo leveling", false));
+    assert(store.add_history("Wiki", "https://en.wikipedia.org/wiki/Solo_Leveling", true));
+    auto hist = store.list_history(10);
+    assert(hist.size() == 2 && hist[0].is_url && !hist[1].is_url);
+
+    assert(store.upsert_cookie("example.com", "sid", "xyz"));
+    auto cookies = store.list_cookies();
+    assert(cookies.size() == 1 && cookies[0].value == "xyz");
+
+    assert(store.add_download("downloads/page.txt", "https://example.com", 4096));
+    auto dls = store.list_downloads(10);
+    assert(dls.size() == 1 && dls[0].bytes == 4096);
+}
+
+static void test_dom_css_layout() {
+    const std::string html =
+        "<!DOCTYPE html><html><head><style>"
+        "p { color: #112233; }"
+        ".hidden { display: none; }"
+        "#hero { color: #e13a48; font-weight: bold; }"
+        "</style></head><body>"
+        "<h1 id=\"hero\">Igris Engine</h1>"
+        "<p class=\"intro\">Real <a href=\"https://example.com\">DOM</a> + CSS + Layout.</p>"
+        "<div class=\"hidden\">Should not lay out</div>"
+        "</body></html>";
+
+    auto dom = igris::engine::parse_dom(html);
+    assert(dom != nullptr);
+    auto hero = dom->query_id("hero");
+    assert(hero != nullptr && hero->inner_text() == "Igris Engine");
+    assert(dom->query_class("intro").size() == 1);
+    assert(dom->query_tag("a").size() == 1);
+
+    const std::string css_text = igris::engine::collect_stylesheets(*dom);
+    auto sheet = igris::engine::parse_css(css_text);
+    assert(sheet.rules.size() == 3);
+
+    auto hero_style = igris::engine::compute_style(*hero, sheet);
+    assert(hero_style.color.set && hero_style.color.r == 0xe1 && hero_style.bold);
+
+    auto hidden_nodes = dom->query_class("hidden");
+    assert(hidden_nodes.size() == 1);
+    assert(igris::engine::compute_style(*hidden_nodes[0], sheet).display == igris::engine::Display::None);
+
+    auto layout = igris::engine::compute_layout(*dom, sheet, 60);
+    assert(layout.total_height > 0);
+    assert(!layout.boxes.empty());
+    bool found_hidden = false;
+    bool found_link = false;
+    for (const auto& b : layout.boxes) {
+        if (b.text.find("Should not lay out") != std::string::npos) found_hidden = true;
+        if (b.href == "https://example.com") found_link = true;
+    }
+    assert(!found_hidden && found_link);
+
+    auto dl = igris::engine::build_display_list(layout);
+    assert(!dl.items.empty());
+    assert(dl.links.size() == 1 && dl.links[0] == "https://example.com");
+}
+
 int main() {
     test_tokenizer();
     test_bm25_and_modes();
@@ -207,6 +283,8 @@ int main() {
     assert(scout::looks_like_video_url("https://example.com/clip.mp4"));
     assert(!scout::looks_like_video_url("https://example.com/article"));
 
+    test_sqlite_storage();
+    test_dom_css_layout();
     test_browser_engine();
     test_ddg_parser();
     std::cout << "scout: all tests passed!\n";

@@ -5,6 +5,7 @@ cxx-std = "c++20"
 type = "executable"
 
 [dependencies]
+spdlog = "*"
 
 [dev-dependencies]
 

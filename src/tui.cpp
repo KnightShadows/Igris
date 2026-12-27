@@ -1,7 +1,11 @@
 #include "tui.hpp"
+#include "css.hpp"
 #include "ddg.hpp"
+#include "display_list.hpp"
+#include "dom.hpp"
 #include "html.hpp"
 #include "indexer.hpp"
+#include "layout.hpp"
 #include "media.hpp"
 #include "net.hpp"
 #include "tokenizer.hpp"
@@ -799,7 +803,61 @@ struct BrowserState {
                         t.web_page.lines.push_back(RenderedLine{RenderedLineKind::Normal, clip_plain(line, wrap_width)});
                     }
                 } else {
-                    t.web_page = parse_html(resp.body, resp.final_url, wrap_width);
+                    const bool is_yt = (resp.final_url.find("youtube.com") != std::string::npos ||
+                                        resp.final_url.find("youtu.be") != std::string::npos);
+                    // Run the real browser engine pipeline:
+                    // HTML -> DOM -> CSS -> Layout -> DisplayList -> Terminal lines
+                    auto dom = igris::engine::parse_dom(resp.body);
+                    const std::string css_text = igris::engine::collect_stylesheets(*dom);
+                    const auto sheet = igris::engine::parse_css(css_text);
+                    const auto layout = igris::engine::compute_layout(*dom, sheet, wrap_width);
+                    const auto dl = igris::engine::build_display_list(layout);
+
+                    if (!is_yt && dl.items.size() >= 6) {
+                        t.web_page = ParsedPage{};
+                        auto titles = dom->query_tag("title");
+                        if (!titles.empty()) {
+                            t.web_page.title = clip_plain(titles[0]->inner_text(), 120);
+                        }
+                        if (t.web_page.title.empty()) t.web_page.title = resp.final_url;
+
+                        t.web_page.links.reserve(dl.links.size());
+                        for (std::size_t li = 0; li < dl.links.size(); ++li) {
+                            const std::string resolved = resolve_url(resp.final_url, dl.links[li]);
+                            if (!resolved.empty()) {
+                                t.web_page.links.push_back(HtmlLink{static_cast<int>(li + 1), resolved, resolved});
+                            }
+                        }
+
+                        t.web_page.lines.reserve(dl.items.size());
+                        for (const auto& item : dl.items) {
+                            if (item.kind == igris::engine::DisplayItemKind::Rule) {
+                                t.web_page.lines.push_back(RenderedLine{RenderedLineKind::Rule, ""});
+                                continue;
+                            }
+                            if (item.text.empty()) {
+                                t.web_page.lines.push_back(RenderedLine{RenderedLineKind::Normal, ""});
+                                continue;
+                            }
+                            // Format using real cascaded CSS properties (bold/italic/underline/RGB)
+                            const std::string indent(static_cast<std::size_t>(std::min(12, std::max(0, item.x))), ' ');
+                            std::string styled;
+                            styled.reserve(item.text.size() + 48);
+                            styled += indent;
+                            if (item.bold) styled += "\x1b[1m";
+                            if (item.italic) styled += "\x1b[3m";
+                            if (item.underline) styled += "\x1b[4m";
+                            if (item.fg.set) {
+                                styled += "\x1b[38;2;" + std::to_string(item.fg.r) + ";" +
+                                          std::to_string(item.fg.g) + ";" + std::to_string(item.fg.b) + "m";
+                            }
+                            styled += clip_plain(item.text, std::max(10, wrap_width - item.x));
+                            styled += "\x1b[0m";
+                            t.web_page.lines.push_back(RenderedLine{RenderedLineKind::RawAnsi, std::move(styled)});
+                        }
+                    } else {
+                        t.web_page = parse_html(resp.body, resp.final_url, wrap_width);
+                    }
                 }
                 const std::string final_key = resp.final_url.empty() ? full_url : resp.final_url;
                 page_cache[full_url] = CachedPage{t.web_page, t.web_status, t.web_bytes, resp.elapsed_ms, "", wrap_width};

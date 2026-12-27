@@ -1,20 +1,34 @@
 #include "browser_engine.hpp"
 #include "net.hpp"
 
+#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 
 namespace scout {
 
 namespace {
 
-constexpr const char* kBookmarksFile = ".igris_bookmarks.txt";
-constexpr const char* kHistoryFile   = ".igris_history.txt";
-constexpr const char* kCookiesFile   = ".igris_cookies.txt";
-constexpr const char* kDownloadsFile = ".igris_downloads.txt";
+std::shared_ptr<spdlog::logger> engine_logger() {
+    static std::shared_ptr<spdlog::logger> logger = []() -> std::shared_ptr<spdlog::logger> {
+        try {
+            auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(".igris.log", false);
+            auto l = std::make_shared<spdlog::logger>("igris", sink);
+            l->set_level(spdlog::level::info);
+            l->flush_on(spdlog::level::warn);
+            return l;
+        } catch (...) {
+            return nullptr;
+        }
+    }();
+    return logger;
+}
 
 std::string sanitize_name(const std::string& s) {
     std::string out;
@@ -34,81 +48,50 @@ BrowserEngine::BrowserEngine() = default;
 
 void BrowserEngine::load_state() {
     bookmarks_.clear();
-    if (std::ifstream in(kBookmarksFile); in) {
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            const auto tab = line.find('\t');
-            if (tab != std::string::npos && tab + 1 < line.size()) {
-                bookmarks_.push_back(BookmarkItem{line.substr(0, tab), line.substr(tab + 1)});
-            }
-        }
-    }
-
     history_.clear();
-    if (std::ifstream in(kHistoryFile); in) {
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            const auto t1 = line.find('\t');
-            const auto t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
-            if (t1 != std::string::npos && t2 != std::string::npos && t2 + 1 < line.size()) {
-                history_.push_back(HistoryItem{line.substr(t1 + 1, t2 - t1 - 1), line.substr(t2 + 1), line[0] == 'U'});
-            }
-        }
-    }
-
     cookies_.clear();
-    if (std::ifstream in(kCookiesFile); in) {
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            const auto t1 = line.find('\t');
-            const auto t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
-            if (t1 != std::string::npos && t2 != std::string::npos) {
-                cookies_.push_back(CookieEntry{line.substr(0, t1), line.substr(t1 + 1, t2 - t1 - 1), line.substr(t2 + 1)});
-            }
-        }
-    }
-
     downloads_.clear();
-    if (std::ifstream in(kDownloadsFile); in) {
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            const auto t1 = line.find('\t');
-            const auto t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
-            if (t1 != std::string::npos && t2 != std::string::npos) {
-                std::size_t sz = 0;
-                try { sz = static_cast<std::size_t>(std::stoull(line.substr(t2 + 1))); } catch (...) {}
-                downloads_.push_back(DownloadItem{line.substr(0, t1), line.substr(t1 + 1, t2 - t1 - 1), sz});
-            }
+
+    if (store_.is_open()) {
+        for (const auto& b : store_.list_bookmarks()) {
+            bookmarks_.push_back(BookmarkItem{b.title, b.url});
+        }
+        for (const auto& h : store_.list_history(200)) {
+            history_.push_back(HistoryItem{h.title, h.target, h.is_url});
+        }
+        for (const auto& c : store_.list_cookies()) {
+            cookies_.push_back(CookieEntry{c.host, c.name, c.value});
+        }
+        for (const auto& d : store_.list_downloads(100)) {
+            downloads_.push_back(DownloadItem{d.filename, d.url, d.bytes});
+        }
+        if (auto log = engine_logger()) {
+            log->info("Loaded state from igris.db (bookmarks={}, history={}, cookies={}, downloads={})",
+                      bookmarks_.size(), history_.size(), cookies_.size(), downloads_.size());
         }
     }
 }
 
 void BrowserEngine::save_bookmarks() const {
-    std::ofstream out(kBookmarksFile, std::ios::trunc);
-    if (!out) return;
-    for (const auto& b : bookmarks_) out << b.title << '\t' << b.url << '\n';
+    if (!store_.is_open()) return;
+    for (const auto& b : bookmarks_) {
+        const_cast<igris::storage::BrowserStore&>(store_).upsert_bookmark(b.title, b.url);
+    }
 }
 
 void BrowserEngine::save_history() const {
-    std::ofstream out(kHistoryFile, std::ios::trunc);
-    if (!out) return;
-    for (const auto& h : history_) out << (h.is_url ? 'U' : 'Q') << '\t' << h.title << '\t' << h.target << '\n';
+    // Written incrementally in record_history().
 }
 
 void BrowserEngine::save_cookies() const {
-    std::ofstream out(kCookiesFile, std::ios::trunc);
-    if (!out) return;
-    for (const auto& c : cookies_) out << c.host << '\t' << c.name << '\t' << c.value << '\n';
+    if (!store_.is_open()) return;
+    for (const auto& c : cookies_) {
+        const_cast<igris::storage::BrowserStore&>(store_).upsert_cookie(c.host, c.name, c.value);
+    }
 }
 
 void BrowserEngine::save_downloads() const {
-    std::ofstream out(kDownloadsFile, std::ios::trunc);
-    if (!out) return;
-    for (const auto& d : downloads_) out << d.filename << '\t' << d.url << '\t' << d.bytes << '\n';
+    // Written incrementally in save_page().
 }
 
 void BrowserEngine::store_set_cookies(const std::string& url, const std::vector<std::string>& set_cookie_headers) {
@@ -188,7 +171,12 @@ NavigateResult BrowserEngine::navigate(const std::string& raw_url,
     res.blocked = http.blocked;
     if (http.blocked) {
         ++blocked_count_;
+        if (auto log = engine_logger()) log->info("Blocked ad/tracker URL: {}", res.url);
         return res;
+    }
+    if (auto log = engine_logger()) {
+        if (!http.error.empty()) log->warn("Navigate failed {} : {}", res.url, http.error);
+        else log->info("Navigate {} -> HTTP {} ({} bytes, {:.1f} ms)", res.url, res.status_code, res.bytes, res.elapsed_ms);
     }
 
     if (http.error.empty()) {
@@ -244,12 +232,13 @@ bool BrowserEngine::toggle_bookmark(const std::string& title, const std::string&
     for (auto it = bookmarks_.begin(); it != bookmarks_.end(); ++it) {
         if (it->url == url) {
             bookmarks_.erase(it);
-            save_bookmarks();
+            if (store_.is_open()) store_.remove_bookmark(url);
             return false;
         }
     }
-    bookmarks_.push_back(BookmarkItem{title.empty() ? url : title, url});
-    save_bookmarks();
+    const std::string t = title.empty() ? url : title;
+    bookmarks_.push_back(BookmarkItem{t, url});
+    if (store_.is_open()) store_.upsert_bookmark(t, url);
     return true;
 }
 
@@ -258,7 +247,7 @@ void BrowserEngine::record_history(const std::string& title, const std::string& 
     if (!history_.empty() && history_.front().target == target) return;
     history_.insert(history_.begin(), HistoryItem{title, target, is_url});
     if (history_.size() > 200) history_.resize(200);
-    save_history();
+    if (store_.is_open()) store_.add_history(title, target, is_url);
 }
 
 DownloadItem BrowserEngine::save_page(const std::string& title, const std::string& url, const ParsedPage& page) {
@@ -277,7 +266,7 @@ DownloadItem BrowserEngine::save_page(const std::string& title, const std::strin
     DownloadItem item{file, url, bytes};
     downloads_.insert(downloads_.begin(), item);
     if (downloads_.size() > 100) downloads_.resize(100);
-    save_downloads();
+    if (store_.is_open()) store_.add_download(item.filename, item.url, item.bytes);
     return item;
 }
 

@@ -2,6 +2,7 @@
 
 #include "ddg.hpp"
 #include "html.hpp"
+#include "storage.hpp"
 
 #include <cstddef>
 #include <string>
@@ -92,6 +93,7 @@ private:
     std::vector<DownloadItem> downloads_;
     std::unordered_map<std::string, NavigateResult> page_cache_;
     std::unordered_map<std::string, WebSearchResponse> search_cache_;
+    igris::storage::BrowserStore store_{"igris.db"};
     std::size_t blocked_count_ = 0;
 };
 

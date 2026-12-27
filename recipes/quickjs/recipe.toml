@@ -1,0 +1,21 @@
+# Beru Recipe Definition
+
+[package]
+name = "quickjs"
+version = "2024.1.13"
+type = "library"
+description = "quickjs library for C++"
+license = "MIT"
+
+[source]
+git = "https://github.com/bellard/quickjs.git"
+tag = "v2024.1.13"
+
+[build]
+system = "cmake"
+cmake-args = []
+
+[export]
+include-dirs = ["include"]
+cmake-package = "quickjs"
+cmake-targets = ["quickjs::quickjs"]

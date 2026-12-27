@@ -44,8 +44,29 @@ add_library(scout_core STATIC
     src/ddg.cpp
     src/media.cpp
     src/browser_engine.cpp
+    src/dom.cpp
+    src/css.cpp
+    src/layout.cpp
+    src/display_list.cpp
+    src/storage.cpp
 )
 target_include_directories(scout_core PUBLIC src)
+
+find_package(SQLite3 QUIET)
+if(SQLite3_FOUND)
+    target_link_libraries(scout_core PUBLIC SQLite::SQLite3)
+else()
+    find_library(SQLITE3_LIB NAMES sqlite3)
+    if(SQLITE3_LIB)
+        target_link_libraries(scout_core PUBLIC ${SQLITE3_LIB})
+    else()
+        target_link_libraries(scout_core PUBLIC sqlite3)
+    endif()
+endif()
+
+if(COMMAND beru_link_dependencies)
+    beru_link_dependencies(scout_core)
+endif()
 
 if(WIN32)
     target_link_libraries(scout_core PUBLIC winhttp gdiplus ole32)
