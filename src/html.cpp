@@ -401,6 +401,30 @@ ParsedPage parse_html(std::string_view html, std::string_view base_url, int wrap
                     flush(false);
                     page.lines.push_back(RenderedLine{RenderedLineKind::Image, "[img: " + alt + "]"});
                 }
+            } else if (tag == "video" || tag == "audio") {
+                if (!closing) {
+                    const std::string src = extract_attr(raw_tag.substr(name_end), "src");
+                    const std::string resolved = resolve_url(base_url, src);
+                    flush(false);
+                    if (!resolved.empty() && page.links.size() < 99) {
+                        const int link_num = static_cast<int>(page.links.size()) + 1;
+                        const std::string label = "[" + tag + ": " + resolved + "]";
+                        page.links.push_back(HtmlLink{link_num, label, resolved});
+                        page.lines.push_back(RenderedLine{RenderedLineKind::SubHeading, "[" + std::to_string(link_num) + "] " + label + " (Ctrl+P to play)"});
+                    } else {
+                        page.lines.push_back(RenderedLine{RenderedLineKind::SubHeading, "[" + tag + " element]"});
+                    }
+                }
+            } else if (tag == "source") {
+                const std::string src = extract_attr(raw_tag.substr(name_end), "src");
+                const std::string resolved = resolve_url(base_url, src);
+                if (!resolved.empty() && page.links.size() < 99) {
+                    const int link_num = static_cast<int>(page.links.size()) + 1;
+                    const std::string label = "media source: " + resolved;
+                    page.links.push_back(HtmlLink{link_num, label, resolved});
+                    flush(false);
+                    page.lines.push_back(RenderedLine{RenderedLineKind::Image, "[" + std::to_string(link_num) + "] " + label + " (Ctrl+P to play)"});
+                }
             } else if (tag == "a") {
                 if (!closing) {
                     const std::string href = extract_attr(raw_tag.substr(name_end), "href");

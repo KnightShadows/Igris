@@ -1,5 +1,7 @@
 #pragma once
 
+#include "graphics.hpp"
+
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,7 +28,11 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
 // Stream and play a video URL directly INSIDE the terminal using yt-dlp + ffmpeg
 // rendered as 24-bit RGB Unicode half-blocks (▀). Press 'q' or Esc to stop.
 // Returns true if playback ran, false if stream could not be opened.
-bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows, std::string& out_status);
+bool play_video_in_terminal(const std::string& url,
+                            int term_cols,
+                            int term_rows,
+                            std::string& out_status,
+                            igris::graphics::GraphicsProtocol proto = igris::graphics::GraphicsProtocol::Auto);
 
 // Launch a video URL in mpv/ffplay/default browser externally.
 std::string play_video_url(const std::string& url);

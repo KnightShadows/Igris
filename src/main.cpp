@@ -1,7 +1,9 @@
 #include "browser_engine.hpp"
 #include "ddg.hpp"
+#include "graphics.hpp"
 #include "index.hpp"
 #include "indexer.hpp"
+#include "media.hpp"
 #include "net.hpp"
 #include "tui.hpp"
 
@@ -62,6 +64,8 @@ void print_usage() {
               << "  igris                              Launch Igris Browser TUI inside your terminal\n"
               << "  igris tui [dir] [options]          Launch the fast terminal TUI browser\n"
               << "  igris mcp                          Start the MCP JSON-RPC 2.0 stdio server\n"
+              << "  igris play <url|file> [options]    Play video inside terminal (--graphics auto|sixel|kitty|halfblock)\n"
+              << "  igris caps                         Show detected terminal graphics protocol\n"
               << "  igris index <dir> [options]        Build a local BM25 index from <dir>\n"
               << "  igris search <query> [options]     Search the local index\n"
               << "  igris web <query>                  Search DuckDuckGo from the CLI\n"
@@ -576,6 +580,29 @@ int main(int argc, char** argv) {
         }
         if (cmd == "mcp") {
             return cmd_mcp();
+        }
+        if (cmd == "caps") {
+            const auto proto = igris::graphics::detect_graphics_protocol();
+            std::cout << "Detected terminal graphics protocol: "
+                      << igris::graphics::protocol_name(proto) << "\n";
+            return 0;
+        }
+        if (cmd == "play") {
+            if (argc < 3) {
+                std::cerr << "Usage: igris play <url|file> [--graphics auto|sixel|kitty|halfblock]\n";
+                return 1;
+            }
+            std::string target = argv[2];
+            auto proto = igris::graphics::GraphicsProtocol::Auto;
+            for (int i = 3; i < argc; ++i) {
+                if (std::string(argv[i]) == "--graphics" && i + 1 < argc) {
+                    proto = igris::graphics::parse_protocol(argv[++i]);
+                }
+            }
+            std::string status;
+            const bool ok = scout::play_video_in_terminal(target, 100, 30, status, proto);
+            std::cout << status << "\n";
+            return ok ? 0 : 1;
         }
 
         std::cerr << "Unknown command: " << cmd << "\n\n";

@@ -153,6 +153,17 @@ static void test_rich_html() {
         if (l.kind == scout::RenderedLineKind::Image && l.text == "[img: Igris Logo]") has_img = true;
     }
     assert(has_sub && has_quote && has_code && has_ol && has_table && has_img);
+
+    // HTML5 <video>, <audio>, and <source> extraction
+    const std::string media_html =
+        "<html><body>"
+        "<video src=\"/clip.mp4\"></video>"
+        "<audio><source src=\"https://example.com/song.mp3\"></audio>"
+        "</body></html>";
+    auto mpage = scout::parse_html(media_html, "https://example.com/", 80);
+    assert(mpage.links.size() == 2);
+    assert(mpage.links[0].url == "https://example.com/clip.mp4");
+    assert(mpage.links[1].url == "https://example.com/song.mp3");
 }
 
 static void test_youtube_and_spa() {

@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -254,9 +256,13 @@ std::vector<std::string> decode_image_to_ansi(const std::string& bytes,
 #endif
 }
 
-bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows, std::string& out_status) {
+bool play_video_in_terminal(const std::string& url,
+                            int term_cols,
+                            int term_rows,
+                            std::string& out_status,
+                            igris::graphics::GraphicsProtocol requested_proto) {
 #ifndef _WIN32
-    (void)url; (void)term_cols; (void)term_rows;
+    (void)url; (void)term_cols; (void)term_rows; (void)requested_proto;
     out_status = "In-terminal video player currently requires Windows yt-dlp + ffmpeg.";
     return false;
 #else
@@ -266,12 +272,13 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
         return false;
     }
 
-    const auto proto = igris::graphics::detect_graphics_protocol();
+    auto proto = igris::graphics::resolve_protocol(requested_proto);
     const bool pixel_mode = (proto == igris::graphics::GraphicsProtocol::Sixel ||
                              proto == igris::graphics::GraphicsProtocol::Kitty);
     const int w = pixel_mode ? std::max(160, std::min(640, term_cols * 4)) : std::max(32, std::min(160, term_cols));
     const int vh = pixel_mode ? std::max(120, std::min(360, (term_rows - 2) * 8)) : std::max(16, (term_rows - 2) * 2);
     const int fps = pixel_mode ? 10 : 12;
+    const auto frame_period = std::chrono::microseconds(1000000 / fps);
     const std::string safe_stream = sanitize_url_for_cmd(stream_url);
     const std::string cmd =
         "ffmpeg -loglevel quiet -i \"" + safe_stream + "\" -vf \"scale=" +
@@ -291,11 +298,30 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
 
     write_stdout_fast("\x1b[2J\x1b[?25l");
     int frames_played = 0;
+    bool paused = false;
+    auto next_frame_at = std::chrono::steady_clock::now();
 
     while (true) {
-        if (_kbhit()) {
+        while (_kbhit()) {
             const int ch = _getch();
-            if (ch == 'q' || ch == 'Q' || ch == 27 || ch == 3) break;
+            if (ch == 'q' || ch == 'Q' || ch == 27 || ch == 3) {
+                _pclose(pipe);
+                out_status = "Stopped playback (" + std::to_string(frames_played) + " frames)";
+                return frames_played > 0;
+            }
+            if (ch == ' ') {
+                paused = !paused;
+                if (!paused) next_frame_at = std::chrono::steady_clock::now();
+            } else if (ch == 'm' || ch == 'M') {
+                if (proto == igris::graphics::GraphicsProtocol::HalfBlock) proto = igris::graphics::GraphicsProtocol::Sixel;
+                else if (proto == igris::graphics::GraphicsProtocol::Sixel) proto = igris::graphics::GraphicsProtocol::Kitty;
+                else proto = igris::graphics::GraphicsProtocol::HalfBlock;
+            }
+        }
+
+        if (paused) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            continue;
         }
 
         const std::size_t got = std::fread(frame.data(), 1, frame_bytes, pipe);
@@ -307,9 +333,17 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
         ansi.append(igris::graphics::encode_frame_rgb24(fb, proto));
         ansi.append("\r\n\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS PLAYER [");
         ansi.append(igris::graphics::protocol_name(proto));
-        ansi.append("]  |  Press q or Esc to return  \x1b[0m\x1b[K\x1b[?2026l");
+        ansi.append("]  |  Space: Pause  m: Mode  q/Esc: Quit  \x1b[0m\x1b[K\x1b[?2026l");
         write_stdout_fast(ansi);
         ++frames_played;
+
+        next_frame_at += frame_period;
+        const auto now = std::chrono::steady_clock::now();
+        if (next_frame_at > now) {
+            std::this_thread::sleep_until(next_frame_at);
+        } else {
+            next_frame_at = now;
+        }
     }
 
     _pclose(pipe);
@@ -317,7 +351,7 @@ bool play_video_in_terminal(const std::string& url, int term_cols, int term_rows
         out_status = "No video frames decoded. Press Ctrl+O to open externally.";
         return false;
     }
-    out_status = "Stopped playback (" + std::to_string(frames_played) + " frames)";
+    out_status = "Finished playback (" + std::to_string(frames_played) + " frames)";
     return true;
 #endif
 }

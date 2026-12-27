@@ -26,6 +26,19 @@ curl -fsSL https://raw.githubusercontent.com/KnightShadows/Igris-Browser/main/in
 
 After installing, run `igris` in your terminal to launch.
 
+## Multimedia & Graphics Protocols
+- **Auto-detected terminal graphics**:
+  - **Sixel** (Windows Terminal, `foot`, `mlterm`)
+  - **Kitty Graphics Protocol** (Kitty, WezTerm, Ghostty)
+  - **24-bit RGB Unicode Half-Blocks (`▀`)** universal fallback
+- **HTML5 `<video>`, `<audio>`, and `<source>`** tags render as playable links (`Ctrl+P` plays inside the terminal; `Space` pauses/resumes; `m` cycles `halfblock`/`sixel`/`kitty`; `q`/`Esc` stops).
+- **CLI Commands**:
+  - `igris` — launch the TUI browser
+  - `igris play <url|file> [--graphics auto|sixel|kitty|halfblock]` — play video directly in the terminal
+  - `igris caps` — print detected terminal graphics protocol
+  - `igris web <query>` — search DuckDuckGo from CLI
+  - `igris mcp` — start the MCP JSON-RPC 2.0 stdio server
+
 ## Build & Run (with Beru)
 ```powershell
 # Memory safety audit
