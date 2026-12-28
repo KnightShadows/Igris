@@ -114,6 +114,12 @@ igris install-file script.ps1 --allow-script
 igris git status
 igris git clone https://github.com/KnightShadows/Igris.git
 
+# Smart ecosystem runners (auto-picks fastest installed tool: bun / uv / beru / cargo)
+igris js install
+igris py install requests
+igris cpp build
+igris rs test
+
 # Environment & PATH management
 igris env doctor
 igris env clean --dry-run

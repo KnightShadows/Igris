@@ -121,4 +121,8 @@ Powered by IGRIS's own persistent HTTP/2 engine (**WinHTTP** on Windows, **`libc
 | Command | Description |
 |---|---|
 | `igris hash <file>` | Compute lowercase hex SHA-256 via pure memory-safe Rust (`igris_safe.dll`) |
-| `igris git <args...>` | Run any Git command safely via `CreateProcessA` (prompts `igris install Git.Git` if missing) |
+| `igris git <args...>` | Run any Git command safely via `CreateProcessA` / `fork`+`execvp` (prompts `igris install Git.Git` if missing) |
+| `igris js\|npm <args...>` | Run JS tooling with auto-selected fastest binary: `bun` → `pnpm` → `npm` |
+| `igris py\|pip\|uv <args...>` | Run Python tooling with auto-selected fastest binary: `uv` → `pip` |
+| `igris cpp\|beru <args...>` | Run C++ tooling via `beru` |
+| `igris rs\|cargo <args...>` | Run Rust tooling via `cargo` |
