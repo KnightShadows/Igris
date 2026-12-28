@@ -75,7 +75,7 @@ const std::array<std::string_view, 20>& blocked_domains() {
 HINTERNET get_shared_session() {
     static HINTERNET session = []() -> HINTERNET {
         HINTERNET h = WinHttpOpen(
-            L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            L"IGRIS/0.2.0 (+https://github.com/KnightShadows/Igris)",
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,
@@ -93,6 +93,15 @@ HINTERNET get_shared_session() {
         return h;
     }();
     return session;
+}
+#else
+CURL* get_shared_curl() {
+    static thread_local CURL* handle = []() -> CURL* {
+        CURL* c = curl_easy_init();
+        return c;
+    }();
+    if (handle) curl_easy_reset(handle);
+    return handle;
 }
 #endif
 
@@ -207,9 +216,9 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
 #ifndef _WIN32
-    CURL* curl = curl_easy_init();
+    CURL* curl = get_shared_curl();
     if (!curl) {
-        resp.error = "Failed to initialize libcurl.";
+        resp.error = "Failed to initialize IGRIS HTTP engine.";
         return resp;
     }
 
@@ -241,12 +250,14 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     };
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // auto gzip/deflate/br
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(opts.timeout_ms));
-    curl_easy_setopt(curl, CURLOPT_USERAGENT,
-                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "IGRIS/0.2.0 (+https://github.com/KnightShadows/Igris)");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
@@ -289,7 +300,6 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
     if (hdr_list) curl_slist_free_all(hdr_list);
-    curl_easy_cleanup(curl);
     resp.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return resp;
 #else
