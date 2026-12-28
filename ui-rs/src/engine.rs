@@ -65,6 +65,13 @@ pub struct PageLink {
 }
 
 #[derive(Clone, Debug)]
+pub struct VisualFrame {
+    pub width: usize,
+    pub height: usize, // even pixel height for half-block rendering
+    pub rgb: Vec<u8>,  // width * height * 3
+}
+
+#[derive(Clone, Debug)]
 pub struct PageData {
     pub title: String,
     pub url: String,
@@ -137,6 +144,14 @@ type SearchFn = unsafe extern "C" fn(u64, *const c_char) -> *const c_char;
 type SimpleFn = unsafe extern "C" fn(u64) -> *const c_char;
 type ToggleBookmarkFn = unsafe extern "C" fn(u64, *const c_char, *const c_char) -> c_int;
 type SavePageFn = unsafe extern "C" fn(u64, *const c_char) -> *const c_char;
+type RenderRgb24Fn = unsafe extern "C" fn(
+    u64,
+    *const c_char,
+    c_int,
+    c_int,
+    *mut c_int,
+    *mut c_int,
+) -> *const u8;
 
 #[cfg(windows)]
 mod dynlib {
@@ -251,6 +266,7 @@ struct FfiBackend {
     status_fn: SimpleFn,
     toggle_bookmark_fn: ToggleBookmarkFn,
     save_page_fn: Option<SavePageFn>,
+    render_rgb24_fn: Option<RenderRgb24Fn>,
 }
 
 impl FfiBackend {
@@ -274,6 +290,9 @@ impl FfiBackend {
             let save_page_fn: Option<SavePageFn> = lib
                 .symbol("igris_engine_save_page")
                 .map(|p| std::mem::transmute(p));
+            let render_rgb24_fn: Option<RenderRgb24Fn> = lib
+                .symbol("igris_engine_render_rgb24")
+                .map(|p| std::mem::transmute(p));
 
             let handle = create_fn();
             if handle == 0 {
@@ -292,6 +311,7 @@ impl FfiBackend {
                 status_fn,
                 toggle_bookmark_fn,
                 save_page_fn,
+                render_rgb24_fn,
             })
         }
     }
@@ -366,6 +386,29 @@ impl FfiBackend {
         } else {
             Err("Save page unavailable".to_string())
         }
+    }
+
+    fn render_visual(
+        &mut self,
+        url: &str,
+        max_cols: i32,
+        max_rows: i32,
+    ) -> Result<VisualFrame, String> {
+        let Some(f) = self.render_rgb24_fn else {
+            return Err("Visual renderer unavailable in igris_ffi.dll".to_string());
+        };
+        let cu = CString::new(url).map_err(|e| e.to_string())?;
+        let mut out_w: c_int = 0;
+        let mut out_h: c_int = 0;
+        let ptr = unsafe { f(self.handle, cu.as_ptr(), max_cols, max_rows, &mut out_w, &mut out_h) };
+        if ptr.is_null() || out_w <= 0 || out_h <= 0 {
+            return Err("Obscura failed to capture visual viewport".to_string());
+        }
+        let w = out_w as usize;
+        let h = out_h as usize;
+        let len = w * h * 3;
+        let rgb = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
+        Ok(VisualFrame { width: w, height: h, rgb })
     }
 }
 
@@ -750,6 +793,18 @@ impl EngineClient {
         match &mut self.backend {
             Backend::Ffi(f) => f.save_page(url),
             Backend::Mcp(_) => Err("Save page requires direct FFI link".to_string()),
+        }
+    }
+
+    pub fn render_visual(
+        &mut self,
+        url: &str,
+        max_cols: i32,
+        max_rows: i32,
+    ) -> Result<VisualFrame, String> {
+        match &mut self.backend {
+            Backend::Ffi(f) => f.render_visual(url, max_cols, max_rows),
+            Backend::Mcp(_) => Err("Visual mode requires direct FFI link".to_string()),
         }
     }
 }

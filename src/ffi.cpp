@@ -2,11 +2,25 @@
 #include "browser_engine.hpp"
 #include "headless.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#endif
 
 namespace {
 
@@ -28,6 +42,7 @@ struct EngineSlot {
     std::string last_output;
     std::string last_nav_url;
     scout::NavigateResult last_nav;
+    std::vector<unsigned char> last_rgb;
     std::mutex call_mu;
 
     EngineSlot() {
@@ -297,6 +312,139 @@ IGRIS_FFI_API const char* igris_engine_save_page(std::uint64_t handle, const cha
     const auto d = slot->engine.save_page(r.page.title, r.url, r.page);
     slot->last_output = "Saved " + d.filename + " (" + std::to_string(d.bytes) + " bytes)";
     return slot->last_output.c_str();
+}
+
+IGRIS_FFI_API const unsigned char* igris_engine_render_rgb24(std::uint64_t handle,
+                                                             const char* url,
+                                                             int max_cols,
+                                                             int max_rows,
+                                                             int* out_w,
+                                                             int* out_h) {
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+#ifndef _WIN32
+    (void)handle; (void)url; (void)max_cols; (void)max_rows;
+    return nullptr;
+#else
+    EngineSlot* slot = find_slot(handle);
+    if (!slot || !url || max_cols < 8 || max_rows < 4) return nullptr;
+    std::lock_guard<std::mutex> lock(slot->call_mu);
+
+    const std::string obscura = scout::find_obscura_binary();
+    if (obscura.empty()) return nullptr;
+
+    const std::filesystem::path png_path =
+        std::filesystem::temp_directory_path() / "igris_tui_viewport.png";
+    std::error_code ec;
+    std::filesystem::remove(png_path, ec);
+
+    std::string target = url;
+    std::string safe_url;
+    safe_url.reserve(target.size());
+    for (char c : target) {
+        if (c == '"' || c == '\r' || c == '\n' || c == '`') continue;
+        safe_url.push_back(c);
+    }
+
+    std::string cmdline = "\"" + obscura + "\" fetch \"" + safe_url +
+        "\" --screenshot \"" + png_path.string() + "\" --timeout 20";
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    HANDLE h_nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    if (h_nul != INVALID_HANDLE_VALUE) {
+        si.hStdOutput = h_nul;
+        si.hStdError = h_nul;
+    }
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr,
+                       h_nul != INVALID_HANDLE_VALUE ? TRUE : FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 22000);
+        TerminateProcess(pi.hProcess, 0);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    if (h_nul != INVALID_HANDLE_VALUE) CloseHandle(h_nul);
+
+    if (!std::filesystem::exists(png_path)) return nullptr;
+
+    std::ifstream in(png_path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+    if (bytes.empty()) return nullptr;
+
+    static ULONG_PTR gdip_token = 0;
+    static bool gdip_ok = false;
+    if (!gdip_ok) {
+        Gdiplus::GdiplusStartupInput input;
+        if (Gdiplus::GdiplusStartup(&gdip_token, &input, nullptr) == Gdiplus::Ok) {
+            gdip_ok = true;
+        }
+    }
+    if (!gdip_ok) return nullptr;
+
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+    if (!hmem) return nullptr;
+    void* mem_ptr = GlobalLock(hmem);
+    if (!mem_ptr) { GlobalFree(hmem); return nullptr; }
+    std::memcpy(mem_ptr, bytes.data(), bytes.size());
+    GlobalUnlock(hmem);
+
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(hmem, TRUE, &stream)) || !stream) {
+        GlobalFree(hmem);
+        return nullptr;
+    }
+
+    bool ok = false;
+    {
+        Gdiplus::Bitmap src(stream);
+        if (src.GetLastStatus() == Gdiplus::Ok && src.GetWidth() > 0 && src.GetHeight() > 0) {
+            const double sw = static_cast<double>(src.GetWidth());
+            const double sh = static_cast<double>(src.GetHeight());
+            const double scale = std::min(static_cast<double>(max_cols) / sw,
+                                          static_cast<double>(max_rows * 2) / sh);
+            const int dw = std::max(1, static_cast<int>(sw * scale));
+            int dh = std::max(2, static_cast<int>(sh * scale));
+            if (dh % 2 != 0) ++dh;
+
+            Gdiplus::Bitmap scaled(dw, dh, PixelFormat32bppARGB);
+            Gdiplus::Graphics gfx(&scaled);
+            gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+            gfx.Clear(Gdiplus::Color(255, 13, 14, 19));
+            gfx.DrawImage(&src, 0, 0, dw, dh);
+
+            Gdiplus::Rect rect(0, 0, dw, dh);
+            Gdiplus::BitmapData bdata{};
+            if (scaled.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &bdata) == Gdiplus::Ok) {
+                const auto* base = static_cast<const unsigned char*>(bdata.Scan0);
+                const int stride = bdata.Stride;
+                slot->last_rgb.resize(static_cast<std::size_t>(dw) * static_cast<std::size_t>(dh) * 3);
+                std::size_t idx = 0;
+                for (int y = 0; y < dh; ++y) {
+                    const unsigned char* row = base + y * stride;
+                    for (int x = 0; x < dw; ++x) {
+                        slot->last_rgb[idx++] = row[x * 4 + 2]; // R
+                        slot->last_rgb[idx++] = row[x * 4 + 1]; // G
+                        slot->last_rgb[idx++] = row[x * 4 + 0]; // B
+                    }
+                }
+                scaled.UnlockBits(&bdata);
+                if (out_w) *out_w = dw;
+                if (out_h) *out_h = dh;
+                ok = true;
+            }
+        }
+    }
+    stream->Release();
+    return ok ? slot->last_rgb.data() : nullptr;
+#endif
 }
 
 } // extern "C"

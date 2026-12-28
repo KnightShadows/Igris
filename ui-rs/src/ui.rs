@@ -258,6 +258,12 @@ fn render_bookmarks_bar(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
     let tab = app.current();
+    if tab.visual_mode {
+        if let Some(frame) = &tab.visual {
+            render_visual_frame(f, frame, area);
+            return;
+        }
+    }
     match &tab.content {
         TabContent::Home => render_home(f, app, area),
         TabContent::Search(results) => render_search(f, results, tab.selected, area),
@@ -284,6 +290,38 @@ fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
             f.render_widget(p, area);
         }
     }
+}
+
+fn render_visual_frame(f: &mut Frame, frame: &crate::engine::VisualFrame, area: Rect) {
+    let w = frame.width;
+    let h = frame.height;
+    let rows = (h / 2).min(area.height as usize);
+    let cols = w.min(area.width as usize);
+    let left_pad = area.width.saturating_sub(cols as u16) / 2;
+
+    let mut lines = Vec::with_capacity(rows);
+    for ry in 0..rows {
+        let mut spans = Vec::with_capacity(cols + 1);
+        if left_pad > 0 {
+            spans.push(Span::styled(
+                " ".repeat(left_pad as usize),
+                Style::default().bg(BG_OBSIDIAN),
+            ));
+        }
+        let y_top = ry * 2;
+        let y_bot = (y_top + 1).min(h - 1);
+        for x in 0..cols {
+            let ti = (y_top * w + x) * 3;
+            let bi = (y_bot * w + x) * 3;
+            let fg = Color::Rgb(frame.rgb[ti], frame.rgb[ti + 1], frame.rgb[ti + 2]);
+            let bg = Color::Rgb(frame.rgb[bi], frame.rgb[bi + 1], frame.rgb[bi + 2]);
+            spans.push(Span::styled("▀", Style::default().fg(fg).bg(bg)));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    let p = Paragraph::new(lines).style(Style::default().bg(BG_OBSIDIAN));
+    f.render_widget(p, area);
 }
 
 fn render_home(f: &mut Frame, app: &App, area: Rect) {

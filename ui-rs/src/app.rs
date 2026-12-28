@@ -1,4 +1,4 @@
-use crate::engine::{EngineClient, ListEntry, PageData, SearchResult};
+use crate::engine::{EngineClient, ListEntry, PageData, SearchResult, VisualFrame};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -26,6 +26,8 @@ pub struct Tab {
     pub title: String,
     pub address: String,
     pub content: TabContent,
+    pub visual: Option<VisualFrame>,
+    pub visual_mode: bool,
     pub scroll: usize,
     pub selected: usize,
     pub active_link: Option<usize>,
@@ -39,6 +41,8 @@ impl Tab {
             title: "New Tab".to_string(),
             address: String::new(),
             content: TabContent::Home,
+            visual: None,
+            visual_mode: false,
             scroll: 0,
             selected: 0,
             active_link: None,
@@ -75,9 +79,9 @@ pub struct App {
     pub reader_mode: bool,
     pub show_bookmarks_bar: bool,
     pub viewport_width: i32,
+    pub viewport_height: i32,
     pub should_quit: bool,
     pub pending_play_url: Option<String>,
-    pub pending_view_url: Option<String>,
 }
 
 impl App {
@@ -96,9 +100,9 @@ impl App {
             reader_mode: false,
             show_bookmarks_bar: true,
             viewport_width: 96,
+            viewport_height: 24,
             should_quit: false,
             pending_play_url: None,
-            pending_view_url: None,
         }
     }
 
@@ -193,6 +197,8 @@ impl App {
                     tab.title = title;
                     tab.address = final_url.clone();
                     tab.content = TabContent::Page(page);
+                    tab.visual = None;
+                    tab.visual_mode = false;
                     tab.scroll = 0;
                     tab.selected = 0;
                     tab.active_link = None;
@@ -366,6 +372,41 @@ impl App {
             }
             Err(e) => {
                 self.status = e;
+            }
+        }
+    }
+
+    pub fn toggle_visual_mode(&mut self, engine: &mut EngineClient) {
+        if self.current().address.trim().is_empty() {
+            self.status = "Open a website first, then press v for embedded visual view".to_string();
+            return;
+        }
+        if self.current().visual_mode {
+            self.current_mut().visual_mode = false;
+            self.status = "Switched back to interactive text/link view".to_string();
+            return;
+        }
+        if self.current().visual.is_some() {
+            self.current_mut().visual_mode = true;
+            self.status = "Visual View (v: switch to text/links | Tab: switch tab | Ctrl+L: URL)".to_string();
+            return;
+        }
+        let url = self.current().address.clone();
+        let cols = (self.viewport_width - 2).max(24);
+        let rows = (self.viewport_height - 7).max(8);
+        match engine.render_visual(&url, cols, rows) {
+            Ok(frame) => {
+                let (w, h) = (frame.width, frame.height);
+                let tab = self.current_mut();
+                tab.visual = Some(frame);
+                tab.visual_mode = true;
+                self.status = format!(
+                    "Visual View ({}x{})  |  v: text/links  |  Ctrl+L: URL  |  Tab: switch tab",
+                    w, h
+                );
+            }
+            Err(e) => {
+                self.status = format!("Visual render failed: {}", e);
             }
         }
     }
