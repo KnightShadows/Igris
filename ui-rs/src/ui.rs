@@ -610,13 +610,12 @@ fn render_page(
 fn render_keybar(f: &mut Frame, _app: &App, area: Rect) {
     let keys = [
         ("Ctrl+L", "URL"),
+        ("v", "Visual"),
         ("n/p", "Link"),
         ("l", "Links"),
+        ("r", "Reader"),
         ("Ctrl+S", "Save"),
-        ("Ctrl+D", "Star"),
         ("Ctrl+P", "Play"),
-        ("Ctrl+I", "Incog"),
-        ("Ctrl+K", "Cookies"),
         ("?", "Help"),
     ];
     let mut spans = Vec::new();

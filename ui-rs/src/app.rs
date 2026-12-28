@@ -77,6 +77,7 @@ pub struct App {
     pub viewport_width: i32,
     pub should_quit: bool,
     pub pending_play_url: Option<String>,
+    pub pending_view_url: Option<String>,
 }
 
 impl App {
@@ -89,7 +90,7 @@ impl App {
             find_query: String::new(),
             modal_items: Vec::new(),
             modal_selected: 0,
-            status: "Ready  |  Enter URL or search query  |  1-6 Speed Dial  |  ? Help".to_string(),
+            status: "Ready  |  Enter URL or search query  |  v Visual View  |  ? Help".to_string(),
             engine_stats,
             incognito: false,
             reader_mode: false,
@@ -97,6 +98,7 @@ impl App {
             viewport_width: 96,
             should_quit: false,
             pending_play_url: None,
+            pending_view_url: None,
         }
     }
 

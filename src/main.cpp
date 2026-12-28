@@ -1,6 +1,7 @@
 #include "browser_engine.hpp"
 #include "ddg.hpp"
 #include "graphics.hpp"
+#include "headless.hpp"
 #include "index.hpp"
 #include "indexer.hpp"
 #include "media.hpp"
@@ -11,12 +12,20 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <unordered_set>
 #include <vector>
+#ifdef _WIN32
+#include <conio.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -649,6 +658,78 @@ int main(int argc, char** argv) {
             const bool ok = scout::play_video_in_terminal(target, 100, 30, status, proto);
             std::cout << status << "\n";
             return ok ? 0 : 1;
+        }
+        if (cmd == "view") {
+            if (argc < 3) {
+                std::cerr << "Usage: igris view <url>\n";
+                return 1;
+            }
+            const std::string target = scout::normalize_url(argv[2]);
+            const std::string obscura = scout::find_obscura_binary();
+            if (obscura.empty()) {
+                std::cerr << "Obscura binary not found in ~/.igris/bin/obscura.exe\n";
+                return 1;
+            }
+            const std::filesystem::path png_path =
+                std::filesystem::temp_directory_path() / "igris_obscura_view.png";
+            std::error_code ec;
+            std::filesystem::remove(png_path, ec);
+
+            std::cout << "Rendering " << target << " via Obscura (Rust + V8 + CSS)...\n";
+#ifdef _WIN32
+            std::string cmdline = "\"" + obscura + "\" fetch \"" + target +
+                "\" --screenshot \"" + png_path.string() + "\" --timeout 20";
+            std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+            mutable_cmd.push_back('\0');
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                               CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 25000);
+                TerminateProcess(pi.hProcess, 0);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+#endif
+            if (!std::filesystem::exists(png_path)) {
+                std::cerr << "Failed to capture screenshot via Obscura.\n";
+                return 1;
+            }
+            std::ifstream in(png_path, std::ios::binary);
+            std::string bytes((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+            int cols = 120;
+            int rows = 34;
+#ifdef _WIN32
+            CONSOLE_SCREEN_BUFFER_INFO csbi{};
+            if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+                cols = std::max(40, static_cast<int>(csbi.srWindow.Right - csbi.srWindow.Left + 1));
+                rows = std::max(14, static_cast<int>(csbi.srWindow.Bottom - csbi.srWindow.Top - 1));
+            }
+#endif
+            int iw = 0, ih = 0;
+            const auto lines = scout::decode_image_to_ansi(bytes, cols, rows, iw, ih);
+            if (lines.empty()) {
+                std::cerr << "Failed to decode rendered PNG into terminal pixels.\n";
+                return 1;
+            }
+            std::cout << "\x1b[2J\x1b[H";
+            for (const auto& l : lines) {
+                std::cout << l << "\n";
+            }
+            std::cout << "\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS VISUAL VIEW ("
+                      << iw << "x" << ih << ")  |  " << target
+                      << "  |  Press any key to return  \x1b[0m\x1b[K" << std::flush;
+#ifdef _WIN32
+            (void)_getch();
+#else
+            (void)std::cin.get();
+#endif
+            std::cout << "\x1b[0m\n";
+            return 0;
         }
 
         std::cerr << "Unknown command: " << cmd << "\n\n";

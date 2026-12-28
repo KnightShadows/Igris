@@ -135,6 +135,26 @@ fn run_media_player(
     }
 }
 
+fn run_visual_view(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    bin: &std::path::Path,
+    url: &str,
+) -> String {
+    restore_terminal(terminal);
+    let status = Command::new(bin).arg("view").arg(url).status();
+    *terminal = match setup_terminal() {
+        Ok(t) => t,
+        Err(_) => {
+            return "Failed to restore terminal after visual view".to_string();
+        }
+    };
+    match status {
+        Ok(s) if s.success() => format!("Closed visual view for {}", url),
+        Ok(_) => format!("Visual view failed for {}", url),
+        Err(e) => format!("Failed to launch visual view: {}", e),
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut engine = match EngineClient::spawn() {
         Ok(e) => e,
@@ -173,6 +193,12 @@ fn main() -> io::Result<()> {
         if let Some(url) = app.pending_play_url.take() {
             let bin = engine.binary_path().clone();
             app.status = run_media_player(&mut terminal, &bin, &url);
+            let _ = terminal.clear();
+            continue;
+        }
+        if let Some(url) = app.pending_view_url.take() {
+            let bin = engine.binary_path().clone();
+            app.status = run_visual_view(&mut terminal, &bin, &url);
             let _ = terminal.clear();
             continue;
         }
@@ -396,6 +422,14 @@ fn main() -> io::Result<()> {
                     Mode::Normal => match key.code {
                         KeyCode::Char('q') => app.should_quit = true,
                         KeyCode::Char('?') => app.mode = Mode::Help,
+                        KeyCode::Char('v') => {
+                            let url = app.current().address.clone();
+                            if url.is_empty() {
+                                app.status = "Open a website first, then press v for visual view".to_string();
+                            } else {
+                                app.pending_view_url = Some(url);
+                            }
+                        }
                         KeyCode::Char('B') => {
                             app.show_bookmarks_bar = !app.show_bookmarks_bar;
                             app.status = if app.show_bookmarks_bar {
