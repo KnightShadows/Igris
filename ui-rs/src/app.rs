@@ -287,12 +287,21 @@ impl App {
                     }
                 };
                 let link = &page.links[next];
-                Some((next, link.index, link.text.clone(), link.url.clone()))
+                let marker = format!("[{}]", link.index);
+                let line_pos = page
+                    .lines
+                    .iter()
+                    .position(|pl| pl.text.contains(&marker));
+                Some((next, link.index, link.text.clone(), link.url.clone(), line_pos))
             }
             _ => None,
         };
-        if let Some((pos, idx, text, url)) = info {
-            self.current_mut().active_link = Some(pos);
+        if let Some((pos, idx, text, url, line_pos)) = info {
+            let tab = self.current_mut();
+            tab.active_link = Some(pos);
+            if let Some(lp) = line_pos {
+                tab.scroll = lp.saturating_sub(4);
+            }
             let label = if text.trim().is_empty() { url.clone() } else { text };
             self.status = format!("Link [{}] {}  ->  {}  (Enter: Open)", idx, label, url);
         } else {

@@ -147,6 +147,16 @@ fn main() -> io::Result<()> {
 
     let stats = format!("[{}]  {}", engine.mode_label(), engine.status());
     let mut app = App::new(stats);
+
+    // Ensure terminal is always restored even on an unexpected panic.
+    let orig_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen, DisableMouseCapture);
+        orig_hook(info);
+    }));
+
     let mut terminal = setup_terminal()?;
 
     if let Ok(sz) = terminal.size() {
@@ -206,10 +216,15 @@ fn main() -> io::Result<()> {
                     app.close_tab();
                     continue;
                 }
-                if (ctrl && key.code == KeyCode::Char('r')) || key.code == KeyCode::F(5) {
+                if (ctrl && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R')))
+                    || key.code == KeyCode::F(5)
+                {
                     let addr = app.current().address.clone();
                     if !addr.is_empty() {
-                        app.navigate_or_search(&mut engine, &addr, false, shift || key.code == KeyCode::F(5));
+                        let force = shift
+                            || matches!(key.code, KeyCode::Char('R'))
+                            || key.code == KeyCode::F(5);
+                        app.navigate_or_search(&mut engine, &addr, false, force);
                     }
                     continue;
                 }
@@ -398,11 +413,11 @@ fn main() -> io::Result<()> {
                                 handle_up(&mut app);
                             }
                         }
-                        KeyCode::Char('g') => {
+                        KeyCode::Char('g') | KeyCode::Home => {
                             app.current_mut().scroll = 0;
                             app.current_mut().selected = 0;
                         }
-                        KeyCode::Char('G') => {
+                        KeyCode::Char('G') | KeyCode::End => {
                             let tab = app.current_mut();
                             match &tab.content {
                                 TabContent::Search(r) => {

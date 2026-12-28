@@ -433,10 +433,19 @@ fn render_page(
         meta,
         Style::default().fg(TEXT_GREEN),
     )));
-    rendered.push(Line::from(Span::styled(
-        "  ".to_string() + &"─".repeat(area.width.saturating_sub(4) as usize),
-        Style::default().fg(BORDER_DIM),
-    )));
+    let total_lines = page.lines.len().max(1);
+    let pct = ((scroll + 1).min(total_lines) * 100) / total_lines;
+    let pos_label = format!(" L{}/{} ({}%) ", (scroll + 1).min(total_lines), total_lines, pct);
+    let rule_len = area
+        .width
+        .saturating_sub(4 + pos_label.len() as u16) as usize;
+    rendered.push(Line::from(vec![
+        Span::styled(
+            "  ".to_string() + &"─".repeat(rule_len),
+            Style::default().fg(BORDER_DIM),
+        ),
+        Span::styled(pos_label, Style::default().fg(TEXT_MUTED)),
+    ]));
 
     let fq = find_query.to_lowercase();
     let max_lines = area.height.saturating_sub(3) as usize;

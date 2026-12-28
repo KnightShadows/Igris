@@ -113,9 +113,17 @@ fn find_ffi_library() -> Option<PathBuf> {
             }
         }
     }
-    let build_candidate = PathBuf::from("build").join(lib_name);
-    if build_candidate.exists() {
-        return Some(build_candidate);
+    for rel in ["build", "../build"] {
+        let candidate = PathBuf::from(rel).join(lib_name);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let installed = PathBuf::from(home).join(".igris").join("bin").join(lib_name);
+        if installed.exists() {
+            return Some(installed);
+        }
     }
     None
 }
@@ -766,4 +774,68 @@ fn parse_arrow_list(raw: &str) -> Vec<ListEntry> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_navigate_ex_ok() {
+        let sample = "OK\n\
+TITLE\tExample Domain\n\
+URL\thttps://example.com\n\
+META\t200\t1256\t42.5\t1\n\
+LINE\t1\tExample Domain\n\
+LINE\t0\tThis domain is for use in illustrative examples.\n\
+LINE\t5\t- [1] More information\n\
+LINK\t1\tMore information\thttps://www.iana.org/domains/example\n";
+
+        let page = parse_navigate_ex(sample, "https://fallback").expect("should parse OK");
+        assert_eq!(page.title, "Example Domain");
+        assert_eq!(page.url, "https://example.com");
+        assert_eq!(page.status_code, 200);
+        assert_eq!(page.bytes, 1256);
+        assert!(page.from_cache);
+        assert_eq!(page.lines.len(), 3);
+        assert_eq!(page.lines[0].kind, LineKind::Heading);
+        assert_eq!(page.links.len(), 1);
+        assert_eq!(page.links[0].url, "https://www.iana.org/domains/example");
+    }
+
+    #[test]
+    fn test_parse_navigate_ex_err() {
+        let err = parse_navigate_ex("ERR\tConnection failed", "https://bad").unwrap_err();
+        assert!(err.contains("Connection failed"));
+    }
+
+    #[test]
+    fn test_ffi_direct_engine_roundtrip() {
+        let mut client = EngineClient::spawn().expect("EngineClient should start");
+        assert_eq!(client.mode_label(), "FFI Direct");
+        let st = client.status();
+        assert!(st.contains("bookmarks=") && st.contains("ads_blocked="));
+
+        // Ensure bookmark toggle adds and cleans up cleanly
+        let test_url = "https://igris-selftest.invalid/page";
+        let added = client
+            .toggle_bookmark("Igris Self Test", test_url)
+            .expect("toggle add");
+        assert!(added);
+        let bms = client.bookmarks().expect("list bookmarks");
+        assert!(bms.iter().any(|b| b.target == test_url));
+        let removed = client
+            .toggle_bookmark("Igris Self Test", test_url)
+            .expect("toggle remove");
+        assert!(!removed);
+
+        // Save page with empty URL and no page loaded should return an error cleanly
+        let save_res = client.save_page("").expect("ffi save_page call");
+        assert!(save_res.starts_with("Error:"));
+
+        // Listing endpoints must succeed without crashing
+        let _ = client.history().expect("history");
+        let _ = client.downloads().expect("downloads");
+        let _ = client.cookies().expect("cookies");
+    }
 }
