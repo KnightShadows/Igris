@@ -1,84 +1,153 @@
-# Igris Browser
+# IGRIS
 
-A fast, zero-dependency C++20 terminal web browser and search engine built with **Beru**.
+**Intelligent Windows Package & Dependency Management System**
+
+> *One system. Every dependency. Complete control.*
+
+IGRIS is a fast, CLI-only software and dependency manager written in **C++20 (Beru + CMake)** with a **pure-`std` Rust memory-safety core (`igris-safe`)** and an independent **SQLite WAL** database.
+
+It uses **WinGet** as its primary package source on Windows, automatically detects **Scoop** and **Chocolatey** (plus **Homebrew** on macOS and **apt/dnf/pacman/flatpak** on Linux), and falls back to **GitHub** online search via native HTTP/2.
+
+---
 
 ## Features
-- **Chrome-style multi-tab TUI** with obsidian & blood-red 24-bit RGB theme
-- **Live web browsing** via native WinHTTP (TLS/HTTPS, keep-alive connection pooling, gzip/deflate decompression, automatic redirects)
-- **DuckDuckGo web search** (`html.duckduckgo.com` with automatic Instant Answer JSON API fallback)
-- **Local BM25 search engine** (`~1.35 us` avg query latency in Release mode) with phrase search (`"exact"`), prefix expansion (`pref*`), and negation (`-word`)
-- **In-memory page & search caches** for instant `0 ms` Back/Forward navigation (`CACHE` badge)
-- **Bookmarks** persisted to `.igris_bookmarks.txt`, plus session **History**
-- **In-page Find** (`Ctrl+F` or `/`), **Mouse wheel & click support**, **Save Page** (`Ctrl+S`), and **Copy URL** (`Ctrl+Y`)
-- **Single-pass HTML-to-terminal renderer** with numbered clickable links
 
-## Quick Install (One Command)
+- **Unified Package Management:** Search, install, uninstall, upgrade, list, inspect, and track packages with an independent SQLite database (`%USERPROFILE%\.igris\igris_pm.db`).
+- **Smart Multi-Source Discovery:** Auto-detects installed package managers (`igris sources`) and searches/falls back across WinGet → Scoop → Chocolatey → GitHub Releases.
+- **Intelligent Dependency & Runtime Engine:** Detects pre-existing system runtimes (`vcruntime`, `dotnet`, `python`, `node`, `java`, `git`, `ffmpeg`), tracks shared references, and **never auto-removes** `pre-existing` or `external` runtimes.
+- **Universal Installer (`igris install-file`):** Handles `.msi`, `.exe`, `.zip`, and `.ps1` (requires explicit `--allow-script`).
+- **Rust Memory-Safety Core (`igris-safe`):** `#![forbid(unsafe_code)]` pure-`std` Rust library providing URL validation, installer detection, **Zip-Slip path-traversal protection**, filename sanitization, and streaming **FIPS 180-4 SHA-256** verification.
+- **Environment & PATH Manager:** Audits User/System PATH for broken and duplicate entries and safely appends directories (`--dry-run` supported).
+- **Reproducible Profiles:** Create, share, export, import, and install JSON package profiles.
+- **Fast HTTP/HTTPS CLI (`igris fetch`):** Binary-safe downloads (up to 256 MB), custom headers, `POST`/`@file`, `-I`, `-f`, and native HTTP/2 + TLS + gzip/deflate — designed to replace `Invoke-WebRequest` / `Invoke-RestMethod`.
 
-**Windows (PowerShell):**
+---
+
+## Quick Start
+
 ```powershell
-irm https://raw.githubusercontent.com/KnightShadows/Igris-Browser/main/install.ps1 | iex
+# System health, WinGet, Rust safety core, DB & runtime scan
+igris doctor
+
+# Detect available package managers & sources
+igris sources
+
+# Search across WinGet, Scoop, Chocolatey & GitHub (--online)
+igris search ripgrep --online
+
+# Install, upgrade, list, inspect
+igris install vscode
+igris install Microsoft.VisualStudioCode --version 1.95.0
+igris upgrade --all
+igris list --igris-only
+igris info git
+igris outdated
+
+# Shared dependency & runtime inspection
+igris deps check
+igris deps tree vscode
+igris deps why vcruntime
+igris deps reverse vcruntime
+igris deps cleanup
+
+# Universal installer (SHA-256 & Zip-Slip verified by Rust core)
+igris install-file https://example.com/tool.zip --sha256 <hex>
+igris install-file setup.msi
+igris install-file script.ps1 --allow-script
+
+# Environment & PATH management
+igris env doctor
+igris env path
+igris env get PATH
+igris env add-path C:\MyTools\bin --dry-run
+
+# Reproducible profiles
+igris profile create developer "Dev environment"
+igris profile add developer Microsoft.VisualStudioCode
+igris profile add developer Git.Git
+igris profile export developer developer.json
+igris profile import developer.json
+igris profile install developer
+
+# Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest / Invoke-RestMethod)
+igris fetch https://example.com -o page.html
+igris fetch -s https://api.github.com/zen
+igris fetch -X POST -d '{"key":"value"}' https://httpbin.org/post
+igris fetch -I https://example.com
+igris fetch -f https://example.com/404
+
+# Memory-safe SHA-256 file hash
+igris hash path\to\file.exe
 ```
 
-**Linux / macOS:**
-```sh
-curl -fsSL https://raw.githubusercontent.com/KnightShadows/Igris-Browser/main/install.sh | sh
+---
+
+## Project Layout
+
+```text
+├── Beru.toml / Beru.lock          # C++20 Beru manifest
+├── CMakeLists.txt / CMakePresets.json
+├── .github/workflows/release.yml  # Cross-platform CI (Windows/Linux/macOS)
+├── igris-safe/                    # Pure-std Rust memory-safety core (cdylib)
+│   └── src/
+│       ├── guards.rs              # URL, Zip-Slip, filename, installer, SHA-256
+│       └── lib.rs                 # C ABI exports
+├── src/
+│   ├── main.cpp                   # CLI router + igris fetch + igris hash
+│   ├── net.{hpp,cpp}              # Native WinHTTP HTTP/2 + TLS client
+│   └── pm/
+│       ├── process.{hpp,cpp}      # Safe CreateProcessA runner + privilege check
+│       ├── db.{hpp,cpp}           # SQLite3 WAL package & dependency database
+│       ├── winget.{hpp,cpp}       # WinGet provider & table parser
+│       ├── sources.{hpp,cpp}      # Scoop / Choco / Brew / apt / GitHub discovery
+│       ├── deps.{hpp,cpp}         # Runtime detector & safe ownership engine
+│       ├── installer.{hpp,cpp}    # EXE / MSI / ZIP / PS1 installer engine
+│       ├── env.{hpp,cpp}          # PATH & environment inspector / updater
+│       ├── profiles.{hpp,cpp}     # JSON software profiles
+│       ├── safe_bridge.{hpp,cpp}  # Dynamic loader for igris_safe.dll
+│       └── cli.{hpp,cpp}          # CLI command handlers
+├── tests/test_main.cpp            # C++ unit tests
+├── recipes/sqlite3/recipe.toml    # Beru SQLite3 recipe
+└── docs/                          # Architecture & Beru guides
 ```
 
-After installing, run `igris` in your terminal to launch.
+---
 
-## Multimedia & Graphics Protocols
-- **Auto-detected terminal graphics**:
-  - **Sixel** (Windows Terminal, `foot`, `mlterm`)
-  - **Kitty Graphics Protocol** (Kitty, WezTerm, Ghostty)
-  - **24-bit RGB Unicode Half-Blocks (`▀`)** universal fallback
-- **HTML5 `<video>`, `<audio>`, and `<source>`** tags render as playable links (`Ctrl+P` plays inside the terminal; `Space` pauses/resumes; `m` cycles `halfblock`/`sixel`/`kitty`; `q`/`Esc` stops).
-- **CLI Commands**:
-  - `igris` — launch the TUI browser
-  - `igris play <url|file> [--graphics auto|sixel|kitty|halfblock]` — play video directly in the terminal
-  - `igris caps` — print detected terminal graphics protocol
-  - `igris web <query>` — search DuckDuckGo from CLI
-  - `igris mcp` — start the MCP JSON-RPC 2.0 stdio server
+## Build From Source
 
-## Build & Run (with Beru)
+Prerequisites: **Beru**, **CMake 3.20+**, **C++20 compiler** (MinGW UCRT64 / GCC / Clang), **SQLite3**, **Rust (Cargo)** for `igris-safe`.
+
 ```powershell
-# Memory safety audit
+# 1. Build & test Rust memory-safety core
+cd igris-safe
+cargo test
+cargo build --release
+cd ..
+
+# 2. Audit, build & test C++20 CLI
 beru audit
-
-# Debug build & unit tests
-beru build
-cmake --build build --target scout_tests
+beru build -j 2
+cmake --build build --target igris_tests -j 2
 beru test
-
-# Optimized Release build (-O3 -march=native)
-cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release
-
-# Launch Igris Browser
-.\build-release\igris.exe
 ```
 
-## Keyboard Shortcuts
-| Key | Action |
-|---|---|
-| `Ctrl+L` | Focus omnibox (URL, search query, or `igris://` page) |
-| `Enter` | Search DuckDuckGo / open URL / follow selected link |
-| `Tab` | Switch `DDG`/`LOCAL` (Home/Search) or jump to next link (Web) |
-| `1` – `9` | Quick-follow numbered link on a web page |
-| `Ctrl+F` or `/` | Find text inside the current page (`Enter` = next match) |
-| `Ctrl+D` | Bookmark / unbookmark current web page |
-| `Ctrl+B` | Open Bookmarks (`d`/`Delete` removes selected) |
-| `Ctrl+H` | Open Browsing History |
-| `Ctrl+S` | Save current web page to `downloads/*.txt` |
-| `Ctrl+Y` | Copy current URL to clipboard |
-| `Ctrl+T` / `Ctrl+W` | New tab / Close tab |
-| `Ctrl+Tab` | Switch to next tab |
-| `Alt+Left` / `Alt+Right` | Back / Forward (instant from cache) |
-| `Ctrl+R` | Reload fresh (bypass cache) |
-| `Ctrl+U` | Clear omnibox and return Home |
-| `Esc` / `Ctrl+Q` | Back / Quit |
+Copy `build\igris.exe` and `igris-safe\target\release\igris_safe.dll` to a folder on your `PATH` (e.g. `%USERPROFILE%\.igris\bin\`).
 
-## Internal Pages
-- `igris://home` — New Tab page
-- `igris://bookmarks` — Saved bookmarks
-- `igris://history` — Session browsing history
-- `igris://help` — Keyboard shortcuts guide
+---
+
+## Platform Support Status
+
+| Feature | Windows | Linux | macOS |
+|---|---|---|---|
+| C++ build + unit tests (CI) | ✅ | ✅ | ✅ |
+| `igris-safe` Rust core | ✅ | ✅ (CI) | ✅ (CI) |
+| `igris sources` detection | WinGet / Scoop / Choco / GitHub | apt / dnf / pacman / flatpak / GitHub | Homebrew / GitHub |
+| WinHTTP HTTP/2 (`igris fetch`) | ✅ | Planned (`libcurl`) | Planned (`libcurl`) |
+| Safe process runner (`CreateProcessA`) | ✅ | Planned (`fork`/`execvp`) | Planned (`fork`/`execvp`) |
+| Persistent PATH editing | ✅ (`HKCU\Environment`) | Inspection only | Inspection only |
+
+---
+
+## License
+
+See [LICENSE](LICENSE).
