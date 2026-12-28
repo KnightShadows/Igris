@@ -10,6 +10,15 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace igris::pm {
@@ -95,8 +104,99 @@ ProcessResult run_process(const std::string& executable,
     const auto t0 = std::chrono::steady_clock::now();
 
 #ifndef _WIN32
-    (void)executable; (void)args; (void)timeout_ms;
-    res.error = "Windows CreateProcess runner requires Windows.";
+    int out_pipe[2]{-1, -1};
+    int err_pipe[2]{-1, -1};
+    if (pipe(out_pipe) != 0) {
+        res.error = "Failed to create stdout pipe.";
+        return res;
+    }
+    if (pipe(err_pipe) != 0) {
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        res.error = "Failed to create stderr pipe.";
+        return res;
+    }
+
+    const pid_t pid = fork();
+    if (pid < 0) {
+        res.error = std::string("fork failed: ") + std::strerror(errno);
+        close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+        return res;
+    }
+    if (pid == 0) {
+        dup2(out_pipe[1], STDOUT_FILENO);
+        dup2(err_pipe[1], STDERR_FILENO);
+        close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 2);
+        argv.push_back(const_cast<char*>(executable.c_str()));
+        for (const auto& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv.push_back(nullptr);
+        execvp(executable.c_str(), argv.data());
+        _exit(127);
+    }
+
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    res.launched = true;
+
+    fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
+
+    constexpr std::size_t kMaxCapture = 4 * 1024 * 1024;
+    char buf[16 * 1024];
+    const auto deadline = t0 + std::chrono::milliseconds(timeout_ms);
+    bool out_open = true, err_open = true;
+
+    while (out_open || err_open) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            res.timed_out = true;
+            kill(pid, SIGKILL);
+            res.error = "Process timed out after " + std::to_string(timeout_ms) + " ms";
+            break;
+        }
+        struct pollfd fds[2]{};
+        int nfds = 0;
+        int out_idx = -1, err_idx = -1;
+        if (out_open) { out_idx = nfds; fds[nfds++] = {out_pipe[0], POLLIN, 0}; }
+        if (err_open) { err_idx = nfds; fds[nfds++] = {err_pipe[0], POLLIN, 0}; }
+        poll(fds, nfds, 50);
+
+        if (out_idx >= 0 && (fds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            ssize_t n = read(out_pipe[0], buf, sizeof(buf));
+            if (n > 0) {
+                if (res.stdout_text.size() < kMaxCapture) {
+                    res.stdout_text.append(buf, static_cast<std::size_t>(n));
+                }
+            } else if (n == 0) {
+                out_open = false;
+            }
+        }
+        if (err_idx >= 0 && (fds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            ssize_t n = read(err_pipe[0], buf, sizeof(buf));
+            if (n > 0) {
+                if (res.stderr_text.size() < kMaxCapture) {
+                    res.stderr_text.append(buf, static_cast<std::size_t>(n));
+                }
+            } else if (n == 0) {
+                err_open = false;
+            }
+        }
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFEXITED(status)) res.exit_code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) res.exit_code = 128 + WTERMSIG(status);
+
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
 #else
     SECURITY_ATTRIBUTES sa{};

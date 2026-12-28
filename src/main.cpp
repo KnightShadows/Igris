@@ -1,5 +1,6 @@
 #include "net.hpp"
 #include "pm/cli.hpp"
+#include "pm/db.hpp"
 #include "pm/env.hpp"
 #include "pm/installer.hpp"
 #include "pm/process.hpp"
@@ -35,7 +36,8 @@ void print_usage() {
               << "  igris deps why <dep>                   Show why a dependency is installed\n"
               << "  igris deps reverse <dep>               Show packages depending on a runtime\n"
               << "  igris deps cleanup                     Show safe unused IGRIS-managed deps\n"
-              << "  igris env <path|doctor|get|add-path>   Inspect & safely manage Windows PATH/env\n"
+              << "  igris env <path|doctor|clean|get|add-path>  Inspect & safely manage Windows PATH/env\n"
+              << "  igris db <backup [file]|restore <file>>   Backup or restore igris_pm.db\n"
               << "  igris profile <cmd> [args]             Create, add, install, export/import profiles\n"
               << "  igris sys <cmd> [args]                 Windows system tools (info/disk/ports/ps/kill/clean)\n"
               << "  igris history [--json]                 Show installation & operation history\n"
@@ -50,6 +52,7 @@ void print_usage() {
               << "  -H, --header <K: V>    Custom header (repeatable)\n"
               << "  -d, --data <body|@f>   Request body (auto-sets JSON Content-Type for {...})\n"
               << "  -o, --output <file>    Binary-safe download to file (up to 256 MB)\n"
+              << "  -C, --continue         Resume partial download (HTTP Range)\n"
               << "  -i, --include          Include HTTP response headers in stdout\n"
               << "  -I, --head             Send HEAD request and print headers only\n"
               << "  -f, --fail             Exit non-zero (22) on HTTP >= 400\n"
@@ -74,6 +77,7 @@ int cmd_fetch(int argc, char** argv) {
     bool head_only = false;
     bool fail_http = false;
     bool silent = false;
+    bool resume = false;
 
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -103,6 +107,8 @@ int cmd_fetch(int argc, char** argv) {
             }
         } else if ((a == "-o" || a == "--output") && i + 1 < argc) {
             output_path = argv[++i];
+        } else if (a == "-C" || a == "--continue") {
+            resume = true;
         } else if (a == "-i" || a == "--include") {
             include_headers = true;
         } else if (a == "-I" || a == "--head") {
@@ -135,6 +141,17 @@ int cmd_fetch(int argc, char** argv) {
         return 1;
     }
 
+    std::uintmax_t existing_bytes = 0;
+    if (resume && !output_path.empty()) {
+        std::error_code ec;
+        if (std::filesystem::exists(output_path, ec)) {
+            existing_bytes = std::filesystem::file_size(output_path, ec);
+            if (existing_bytes > 0) {
+                opts.extra_headers.push_back("Range: bytes=" + std::to_string(existing_bytes) + "-");
+            }
+        }
+    }
+
     const auto resp = scout::http_request(url, opts);
     if (!resp.error.empty()) {
         std::cerr << "Error: " << resp.error << "\n";
@@ -144,7 +161,8 @@ int cmd_fetch(int argc, char** argv) {
     if (!output_path.empty()) {
         const auto parent = std::filesystem::path(output_path).parent_path();
         if (!parent.empty()) std::filesystem::create_directories(parent);
-        std::ofstream fout(output_path, std::ios::binary | std::ios::trunc);
+        const bool append_mode = (resume && existing_bytes > 0 && resp.status_code == 206);
+        std::ofstream fout(output_path, std::ios::binary | (append_mode ? std::ios::app : std::ios::trunc));
         if (!fout) {
             std::cerr << "Error: failed to open output file: " << output_path << "\n";
             return 1;
@@ -206,6 +224,40 @@ int main(int argc, char** argv) {
         if (cmd == "history") return igris::pm::cmd_history(argc, argv);
         if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
         if (cmd == "env") return igris::pm::cmd_env(argc, argv);
+        if (cmd == "db") {
+            const std::string sub = (argc >= 3) ? argv[2] : "";
+            const std::filesystem::path db_file = igris::pm::default_pm_db_path();
+            if (sub == "backup") {
+                const std::filesystem::path dst = (argc >= 4)
+                    ? std::filesystem::path(argv[3])
+                    : (db_file.parent_path() / "igris_pm.backup.db");
+                std::error_code ec;
+                std::filesystem::copy_file(db_file, dst, std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    std::cerr << "Error: backup failed: " << ec.message() << "\n";
+                    return 1;
+                }
+                std::cout << "[OK] Database backed up -> " << dst.string() << "\n";
+                return 0;
+            }
+            if (sub == "restore" && argc >= 4) {
+                const std::filesystem::path src = argv[3];
+                if (!std::filesystem::exists(src)) {
+                    std::cerr << "Error: backup file not found: " << src.string() << "\n";
+                    return 1;
+                }
+                std::error_code ec;
+                std::filesystem::copy_file(src, db_file, std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    std::cerr << "Error: restore failed: " << ec.message() << "\n";
+                    return 1;
+                }
+                std::cout << "[OK] Database restored from " << src.string() << "\n";
+                return 0;
+            }
+            std::cerr << "Usage: igris db <backup [file]|restore <file>>\n";
+            return 1;
+        }
         if (cmd == "profile") return igris::pm::cmd_profile(argc, argv);
         if (cmd == "sys") return igris::pm::cmd_sys(argc, argv);
         if (cmd == "hash") {

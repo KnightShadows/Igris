@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -203,7 +204,56 @@ int cmd_env(int argc, char** argv) {
 #endif
     }
 
-    std::cerr << "Usage: igris env <path|doctor|get <NAME>|add-path <dir> [--dry-run]>\n";
+    if (sub == "clean") {
+#ifndef _WIN32
+        std::cerr << "Error: persistent PATH cleanup is currently Windows-only.\n";
+        return 1;
+#else
+        bool dry_run = false;
+        for (int i = 3; i < argc; ++i) {
+            if (std::string(argv[i]) == "--dry-run") dry_run = true;
+        }
+        const std::string current = read_reg_env(HKEY_CURRENT_USER, "Environment", "Path");
+        const auto entries = inspect_path_string(current);
+        std::string rebuilt;
+        int removed = 0;
+        for (const auto& e : entries) {
+            if (!e.exists || e.duplicate) {
+                std::cout << (dry_run ? "[DRY-RUN REMOVE] " : "[REMOVED] ")
+                          << (e.duplicate ? "(dup) " : "(broken) ") << e.entry << "\n";
+                ++removed;
+            } else {
+                if (!rebuilt.empty()) rebuilt.push_back(';');
+                rebuilt.append(e.entry);
+            }
+        }
+        if (removed == 0) {
+            std::cout << "[OK] User PATH is already clean.\n";
+            return 0;
+        }
+        if (dry_run) {
+            std::cout << "\n[DRY-RUN] Would remove " << removed << " broken/duplicate User PATH entries.\n";
+            return 0;
+        }
+        if (const char* up = std::getenv("USERPROFILE")) {
+            const auto bk_dir = std::filesystem::path(up) / ".igris";
+            std::error_code ec;
+            std::filesystem::create_directories(bk_dir, ec);
+            const auto bk = bk_dir / "path_backup.txt";
+            std::ofstream fout(bk, std::ios::trunc);
+            if (fout) fout << current;
+            std::cout << "  Backup saved: " << bk.string() << "\n";
+        }
+        if (!write_user_path(rebuilt)) {
+            std::cerr << "Error: failed to update HKCU\\Environment\\Path\n";
+            return 1;
+        }
+        std::cout << "[OK] Removed " << removed << " broken/duplicate entries from User PATH.\n";
+        return 0;
+#endif
+    }
+
+    std::cerr << "Usage: igris env <path|doctor|clean [--dry-run]|get <NAME>|add-path <dir> [--dry-run]>\n";
     return 1;
 }
 
