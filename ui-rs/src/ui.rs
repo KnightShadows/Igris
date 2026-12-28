@@ -773,7 +773,7 @@ fn render_help_modal(f: &mut Frame, area: Rect) {
     ];
     let p = Paragraph::new(lines).block(
         Block::default()
-            .title(" Igris Browser Help (Esc to close) ")
+            .title(" Igris Manager Help (Esc to close) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(ACCENT_CRIMSON))
             .style(Style::default().bg(BG_CHROME).fg(TEXT_PRIMARY)),

@@ -1,6 +1,6 @@
-# Igris Browser MCP Server
+# Igris Manager MCP Server
 
-`igris mcp` exposes **Igris Browser** as a **Model Context Protocol (MCP)** JSON-RPC 2.0 stdio server for AI agents (Antigravity, Claude Desktop, Cursor, Cline, etc.).
+`igris mcp` exposes **Igris Manager** as a **Model Context Protocol (MCP)** JSON-RPC 2.0 stdio server for AI agents (Antigravity, Claude Desktop, Cursor, Cline, etc.).
 
 ## Client Configuration
 
@@ -8,7 +8,7 @@
 ```json
 {
   "mcpServers": {
-    "igris-browser": {
+    "igris-manager": {
       "command": "igris",
       "args": ["mcp"]
     }

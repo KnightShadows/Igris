@@ -69,7 +69,7 @@ std::unordered_set<std::string> parse_extensions(const std::string& csv) {
 }
 
 void print_usage() {
-    std::cout << "Igris Browser - fast C++20 terminal web browser & search engine\n\n"
+    std::cout << "Igris Manager - fast C++20 Windows management, HTTP fetch, terminal browser & MCP\n\n"
               << "Usage:\n"
               << "  igris                              Launch Igris Browser TUI inside your terminal\n"
               << "  igris tui [dir] [options]          Launch the fast terminal TUI browser\n"
@@ -728,7 +728,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "setup") {
-            std::cout << "\n=== Igris Browser Setup ===\n\n";
+            std::cout << "\n=== Igris Manager Setup ===\n\n";
             const auto proto = igris::graphics::detect_graphics_protocol();
             std::cout << "  graphics         [OK]     " << igris::graphics::protocol_name(proto) << "\n";
 

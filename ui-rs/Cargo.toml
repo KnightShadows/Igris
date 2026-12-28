@@ -2,7 +2,7 @@
 name = "igris-ui"
 version = "0.1.0"
 edition = "2021"
-description = "Ratatui terminal frontend for Igris Browser (powered by the C++20 Beru engine)"
+description = "Ratatui terminal frontend for Igris Manager (powered by the C++20 Beru engine)"
 
 [dependencies]
 crossterm = "0.28"

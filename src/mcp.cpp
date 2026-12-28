@@ -328,7 +328,7 @@ int run_mcp_server() {
             std::cout << "{\"jsonrpc\":\"2.0\",\"id\":" << id_out
                       << ",\"result\":{\"protocolVersion\":\"2024-11-05\","
                       << "\"capabilities\":{\"tools\":{}},"
-                      << "\"serverInfo\":{\"name\":\"igris-browser\",\"version\":\"1.2.0\"}}}\n"
+                      << "\"serverInfo\":{\"name\":\"igris-manager\",\"version\":\"1.2.0\"}}}\n"
                       << std::flush;
         } else if (method == "ping") {
             std::cout << "{\"jsonrpc\":\"2.0\",\"id\":" << id_out << ",\"result\":{}}\n" << std::flush;
