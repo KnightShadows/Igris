@@ -6,6 +6,7 @@
 #include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
 #include "pm/sources.hpp"
+#include "pm/sys.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -36,6 +37,7 @@ void print_usage() {
               << "  igris deps cleanup                     Show safe unused IGRIS-managed deps\n"
               << "  igris env <path|doctor|get|add-path>   Inspect & safely manage Windows PATH/env\n"
               << "  igris profile <cmd> [args]             Create, add, install, export/import profiles\n"
+              << "  igris sys <cmd> [args]                 Windows system tools (info/disk/ports/ps/kill/clean)\n"
               << "  igris history [--json]                 Show installation & operation history\n"
               << "  igris doctor                           Inspect system, WinGet, DB & runtimes\n"
               << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
@@ -205,6 +207,7 @@ int main(int argc, char** argv) {
         if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
         if (cmd == "env") return igris::pm::cmd_env(argc, argv);
         if (cmd == "profile") return igris::pm::cmd_profile(argc, argv);
+        if (cmd == "sys") return igris::pm::cmd_sys(argc, argv);
         if (cmd == "hash") {
             if (argc < 3) {
                 std::cerr << "Usage: igris hash <file>\n";

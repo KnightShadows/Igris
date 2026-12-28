@@ -78,6 +78,8 @@ export PATH="$HOME/.igris/bin:$PATH"
 
 ## Quick Start
 
+See the full CLI reference in [docs/commands.md](docs/commands.md) (including `igris sys` for system info, disk, ports, processes, services, IP, and temp cleanup).
+
 ```powershell
 # System health, WinGet, Rust safety core, DB & runtime scan
 igris doctor
