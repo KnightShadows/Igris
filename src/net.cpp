@@ -81,8 +81,12 @@ HINTERNET get_shared_session() {
         if (h) {
             DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
             WinHttpSetOption(h, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
-            DWORD max_conns = 16;
+            DWORD max_conns = 32;
             WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &max_conns, sizeof(max_conns));
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+            DWORD http_proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
+            WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http_proto, sizeof(http_proto));
+#endif
         }
         return h;
     }();
@@ -263,7 +267,15 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
                                  body_ptr, body_len, body_len, 0);
     if (ok) ok = WinHttpReceiveResponse(req, nullptr);
     if (!ok) {
-        resp.error = "Network error " + std::to_string(GetLastError());
+        const DWORD err = GetLastError();
+        switch (err) {
+            case 12002: resp.error = "Request timed out (12002)"; break;
+            case 12007: resp.error = "DNS lookup failed — check domain or internet connection (12007)"; break;
+            case 12029: resp.error = "Connection refused or server unreachable (12029)"; break;
+            case 12030: resp.error = "Connection reset by server (12030)"; break;
+            case 12175: resp.error = "TLS/SSL security handshake failed (12175)"; break;
+            default:    resp.error = "Network error " + std::to_string(err); break;
+        }
         WinHttpCloseHandle(req);
         WinHttpCloseHandle(conn);
         return resp;
@@ -316,13 +328,13 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
     constexpr std::size_t kMaxBody = 4 * 1024 * 1024;
-    std::vector<char> chunk(32 * 1024);
+    resp.body.reserve(64 * 1024);
+    std::vector<char> chunk(64 * 1024);
     while (resp.body.size() < kMaxBody) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
-        const DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, chunk.size()));
         DWORD downloaded = 0;
-        if (!WinHttpReadData(req, chunk.data(), to_read, &downloaded) || downloaded == 0) break;
+        if (!WinHttpReadData(req, chunk.data(), static_cast<DWORD>(chunk.size()), &downloaded) || downloaded == 0) {
+            break;
+        }
         resp.body.append(chunk.data(), downloaded);
     }
 

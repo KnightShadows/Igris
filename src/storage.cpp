@@ -72,6 +72,12 @@ bool BrowserStore::exec(const char* sql) {
 }
 
 void BrowserStore::init_schema() {
+    // High-throughput, low-latency SQLite settings (WAL avoids full fsync per write).
+    exec("PRAGMA journal_mode=WAL;");
+    exec("PRAGMA synchronous=NORMAL;");
+    exec("PRAGMA busy_timeout=3000;");
+    exec("PRAGMA temp_store=MEMORY;");
+
     exec("CREATE TABLE IF NOT EXISTS bookmarks ("
          "  url TEXT PRIMARY KEY,"
          "  title TEXT NOT NULL,"

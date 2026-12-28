@@ -119,8 +119,10 @@ void BrowserEngine::store_set_cookies(const std::string& url, const std::vector<
         if (!updated && cookies_.size() < 512) {
             cookies_.push_back(CookieEntry{host, name, val});
         }
+        if (store_.is_open()) {
+            store_.upsert_cookie(host, name, val);
+        }
     }
-    save_cookies();
 }
 
 std::string BrowserEngine::build_cookie_header(const std::string& url) const {
@@ -144,10 +146,11 @@ NavigateResult BrowserEngine::navigate(const std::string& raw_url,
                                        bool force_fresh,
                                        bool incognito) {
     NavigateResult res;
-    res.url = normalize_url(raw_url);
+    const std::string requested_url = normalize_url(raw_url);
+    res.url = requested_url;
 
     if (!incognito && !force_fresh) {
-        auto it = page_cache_.find(res.url);
+        auto it = page_cache_.find(requested_url);
         if (it != page_cache_.end()) {
             NavigateResult cached = it->second;
             cached.from_cache = true;
@@ -197,7 +200,11 @@ NavigateResult BrowserEngine::navigate(const std::string& raw_url,
         }
 
         if (!incognito) {
+            if (page_cache_.size() >= 64) page_cache_.clear();
             page_cache_[res.url] = res;
+            if (requested_url != res.url) {
+                page_cache_[requested_url] = res;
+            }
             record_history(res.page.title.empty() ? res.url : res.page.title, res.url, true);
         }
     }
@@ -215,6 +222,7 @@ WebSearchResponse BrowserEngine::search_web(const std::string& query, bool force
     }
     const WebSearchResponse resp = search_duckduckgo(query);
     if (!incognito && resp.error.empty() && !resp.results.empty()) {
+        if (search_cache_.size() >= 64) search_cache_.clear();
         search_cache_[query] = resp;
         record_history("Search: " + query, query, false);
     }
