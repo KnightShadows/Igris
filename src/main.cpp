@@ -7,6 +7,7 @@
 #include "mcp.hpp"
 #include "media.hpp"
 #include "net.hpp"
+#include "pm/cli.hpp"
 #include "tui.hpp"
 
 #include <algorithm>
@@ -569,6 +570,22 @@ int main(int argc, char** argv) {
         if (cmd == "help" || cmd == "-h" || cmd == "--help") {
             print_usage();
             return 0;
+        }
+        if (cmd == "-v" || cmd == "--version" || cmd == "version") {
+            std::cout << "IGRIS v0.2.0 (One system. Every dependency. Complete control.)\n";
+            return 0;
+        }
+        if (cmd == "install") return igris::pm::cmd_install(argc, argv);
+        if (cmd == "uninstall") return igris::pm::cmd_uninstall(argc, argv);
+        if (cmd == "upgrade") return igris::pm::cmd_upgrade(argc, argv);
+        if (cmd == "list") return igris::pm::cmd_list(argc, argv);
+        if (cmd == "info") return igris::pm::cmd_info(argc, argv);
+        if (cmd == "outdated") return igris::pm::cmd_outdated(argc, argv);
+        if (cmd == "history") return igris::pm::cmd_history(argc, argv);
+        if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
+        if (cmd == "deps") return igris::pm::cmd_deps(argc, argv);
+        if (cmd == "pkg" && argc >= 3 && std::string(argv[2]) == "search") {
+            return igris::pm::cmd_pm_search(argc - 1, argv + 1);
         }
         if (cmd == "tui") {
             return cmd_tui(argc, argv);

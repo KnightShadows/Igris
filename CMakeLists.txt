@@ -52,6 +52,11 @@ add_library(scout_core STATIC
     src/graphics.cpp
     src/headless.cpp
     src/mcp.cpp
+    src/pm/process.cpp
+    src/pm/db.cpp
+    src/pm/winget.cpp
+    src/pm/deps.cpp
+    src/pm/cli.cpp
 )
 target_include_directories(scout_core PUBLIC src)
 
