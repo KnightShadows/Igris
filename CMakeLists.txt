@@ -73,6 +73,9 @@ endif()
 
 if(WIN32)
     target_link_libraries(igris_core PUBLIC winhttp advapi32)
+else()
+    find_package(CURL REQUIRED)
+    target_link_libraries(igris_core PUBLIC CURL::libcurl ${CMAKE_DL_LIBS})
 endif()
 
 add_executable(igris src/main.cpp)

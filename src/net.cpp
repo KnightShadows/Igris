@@ -12,6 +12,8 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <curl/curl.h>
 #endif
 
 namespace scout {
@@ -205,7 +207,90 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
 #ifndef _WIN32
-    resp.error = "Native HTTP client currently uses WinHTTP on Windows.";
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        resp.error = "Failed to initialize libcurl.";
+        return resp;
+    }
+
+    struct CurlCtx {
+        HttpResponse* resp;
+        std::size_t max_bytes;
+    } ctx{&resp, opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024)};
+
+    auto write_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto* c = static_cast<CurlCtx*>(userdata);
+        if (c->resp->body.size() >= c->max_bytes) return 0;
+        const std::size_t take = std::min(total, c->max_bytes - c->resp->body.size());
+        c->resp->body.append(ptr, take);
+        return take;
+    };
+
+    auto header_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto* c = static_cast<CurlCtx*>(userdata);
+        c->resp->raw_headers.append(ptr, total);
+        std::string h(ptr, total);
+        if (starts_with_ci(h, "Content-Type:")) {
+            c->resp->content_type = trim_sv(h.substr(13));
+        } else if (starts_with_ci(h, "Set-Cookie:")) {
+            c->resp->set_cookies.push_back(trim_sv(h.substr(11)));
+        }
+        return total;
+    };
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // auto gzip/deflate/br
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(opts.timeout_ms));
+    curl_easy_setopt(curl, CURLOPT_USERAGENT,
+                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
+
+    const std::string method = opts.method.empty() ? "GET" : opts.method;
+    if (method == "HEAD") {
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    } else if (method != "GET") {
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+    }
+    if (!opts.post_body.empty()) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, opts.post_body.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(opts.post_body.size()));
+    }
+
+    struct curl_slist* hdr_list = nullptr;
+    if (!opts.content_type.empty()) {
+        hdr_list = curl_slist_append(hdr_list, ("Content-Type: " + opts.content_type).c_str());
+    }
+    if (!opts.cookie_header.empty()) {
+        hdr_list = curl_slist_append(hdr_list, ("Cookie: " + opts.cookie_header).c_str());
+    }
+    for (const auto& h : opts.extra_headers) {
+        if (!h.empty()) hdr_list = curl_slist_append(hdr_list, h.c_str());
+    }
+    if (hdr_list) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr_list);
+
+    const CURLcode rc = curl_easy_perform(curl);
+    if (rc != CURLE_OK) {
+        resp.error = curl_easy_strerror(rc);
+    } else {
+        long code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+        resp.status_code = static_cast<int>(code);
+        char* eff_url = nullptr;
+        if (curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url) == CURLE_OK && eff_url) {
+            resp.final_url = eff_url;
+        }
+    }
+
+    if (hdr_list) curl_slist_free_all(hdr_list);
+    curl_easy_cleanup(curl);
+    resp.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return resp;
 #else
     HINTERNET session = get_shared_session();

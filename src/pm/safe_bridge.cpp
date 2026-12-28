@@ -9,6 +9,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 namespace igris::safe {
@@ -54,6 +56,32 @@ struct SafeApi {
         check_zip_path = reinterpret_cast<CheckZipPathFn>(GetProcAddress(mod, "igris_safe_check_zip_path"));
         sanitize_filename = reinterpret_cast<SanitizeFilenameFn>(GetProcAddress(mod, "igris_safe_sanitize_filename"));
         sha256_file = reinterpret_cast<Sha256FileFn>(GetProcAddress(mod, "igris_safe_sha256_file"));
+        loaded = (validate_url && detect_installer && check_zip_path && sanitize_filename && sha256_file);
+#else
+        const char* lib_name =
+#ifdef __APPLE__
+            "libigris_safe.dylib";
+#else
+            "libigris_safe.so";
+#endif
+        void* mod = nullptr;
+        auto try_dlopen = [&](const std::filesystem::path& p) -> void* {
+            if (!std::filesystem::exists(p)) return nullptr;
+            return dlopen(p.string().c_str(), RTLD_NOW);
+        };
+        if (const char* home = std::getenv("HOME")) {
+            mod = try_dlopen(std::filesystem::path(home) / ".igris" / "bin" / lib_name);
+        }
+        if (!mod) mod = try_dlopen(lib_name);
+        if (!mod) mod = try_dlopen(std::filesystem::path("igris-safe/target/release") / lib_name);
+        if (!mod) mod = dlopen(lib_name, RTLD_NOW);
+        if (!mod) return;
+
+        validate_url = reinterpret_cast<ValidateUrlFn>(dlsym(mod, "igris_safe_validate_url"));
+        detect_installer = reinterpret_cast<DetectInstallerFn>(dlsym(mod, "igris_safe_detect_installer"));
+        check_zip_path = reinterpret_cast<CheckZipPathFn>(dlsym(mod, "igris_safe_check_zip_path"));
+        sanitize_filename = reinterpret_cast<SanitizeFilenameFn>(dlsym(mod, "igris_safe_sanitize_filename"));
+        sha256_file = reinterpret_cast<Sha256FileFn>(dlsym(mod, "igris_safe_sha256_file"));
         loaded = (validate_url && detect_installer && check_zip_path && sanitize_filename && sha256_file);
 #endif
     }
