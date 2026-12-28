@@ -112,8 +112,10 @@ std::vector<WingetEntry> parse_winget_table(const std::string& raw_output) {
 
 std::vector<WingetEntry> winget_search(const std::string& query, std::string& out_error) {
     out_error.clear();
+    // Use --source winget to skip slow msstore catalog latency.
     const auto r = run_process(find_winget_exe(),
-                               {"search", query, "--accept-source-agreements", "--disable-interactivity"},
+                               {"search", query, "--source", "winget",
+                                "--accept-source-agreements", "--disable-interactivity"},
                                45000);
     if (!r.launched) {
         out_error = r.error;
@@ -129,7 +131,8 @@ std::vector<WingetEntry> winget_search(const std::string& query, std::string& ou
 std::vector<WingetEntry> winget_list(std::string& out_error) {
     out_error.clear();
     const auto r = run_process(find_winget_exe(),
-                               {"list", "--accept-source-agreements", "--disable-interactivity"},
+                               {"list", "--source", "winget",
+                                "--accept-source-agreements", "--disable-interactivity"},
                                45000);
     if (!r.launched) {
         out_error = r.error;
@@ -141,7 +144,8 @@ std::vector<WingetEntry> winget_list(std::string& out_error) {
 std::vector<WingetEntry> winget_outdated(std::string& out_error) {
     out_error.clear();
     const auto r = run_process(find_winget_exe(),
-                               {"upgrade", "--accept-source-agreements", "--disable-interactivity"},
+                               {"upgrade", "--source", "winget",
+                                "--accept-source-agreements", "--disable-interactivity"},
                                45000);
     if (!r.launched) {
         out_error = r.error;

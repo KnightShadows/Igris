@@ -290,9 +290,11 @@ int cmd_uninstall(int argc, char** argv) {
     std::string resolved_name, err;
     PackageRecord existing;
     std::string pkg_id;
+    std::string src = "winget";
     if (db.find_package(query, existing)) {
         pkg_id = existing.winget_id;
         resolved_name = existing.name;
+        src = existing.source;
     } else {
         pkg_id = resolve_package_id(query, resolved_name, err);
     }
@@ -301,9 +303,11 @@ int cmd_uninstall(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "Uninstalling " << pkg_id << "...\n";
-    const auto pr = winget_uninstall(pkg_id);
-    db.record_history(pkg_id, "uninstall", pr.exit_code, strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
+    std::cout << "Uninstalling " << pkg_id << " (via " << src << ")...\n";
+    const auto pr = (src == "scoop")
+                        ? scoop_uninstall(pkg_id)
+                        : ((src == "choco") ? choco_uninstall(pkg_id) : winget_uninstall(pkg_id));
+    db.record_history(pkg_id, "uninstall:" + src, pr.exit_code, strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
     if (!pr.launched || pr.exit_code != 0) {
         std::cerr << "  [FAIL] Uninstall failed (exit " << pr.exit_code << ")\n";
         return 1;
