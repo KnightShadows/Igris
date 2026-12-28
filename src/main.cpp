@@ -4,6 +4,7 @@
 #include "headless.hpp"
 #include "index.hpp"
 #include "indexer.hpp"
+#include "mcp.hpp"
 #include "media.hpp"
 #include "net.hpp"
 #include "tui.hpp"
@@ -589,7 +590,7 @@ int main(int argc, char** argv) {
             return cmd_bench(argc, argv);
         }
         if (cmd == "mcp") {
-            return cmd_mcp();
+            return scout::run_mcp_server();
         }
         if (cmd == "setup") {
             std::cout << "\n=== Igris Browser Setup ===\n\n";

@@ -51,6 +51,7 @@ add_library(scout_core STATIC
     src/storage.cpp
     src/graphics.cpp
     src/headless.cpp
+    src/mcp.cpp
 )
 target_include_directories(scout_core PUBLIC src)
 
