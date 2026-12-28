@@ -1,5 +1,6 @@
 #include "net.hpp"
 #include "pm/cli.hpp"
+#include "pm/safe_bridge.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -28,6 +29,7 @@ void print_usage() {
               << "  igris deps cleanup                     Show safe unused IGRIS-managed deps\n"
               << "  igris history [--json]                 Show installation & operation history\n"
               << "  igris doctor                           Inspect system, WinGet, DB & runtimes\n"
+              << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
@@ -116,6 +118,10 @@ int cmd_fetch(int argc, char** argv) {
         return 1;
     }
     url = scout::normalize_url(url);
+    if (!igris::safe::validate_url(url)) {
+        std::cerr << "Error: unsafe or unsupported URL rejected by igris-safe: " << url << "\n";
+        return 1;
+    }
 
     const auto resp = scout::http_request(url, opts);
     if (!resp.error.empty()) {
@@ -185,6 +191,23 @@ int main(int argc, char** argv) {
         if (cmd == "outdated") return igris::pm::cmd_outdated(argc, argv);
         if (cmd == "history") return igris::pm::cmd_history(argc, argv);
         if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
+        if (cmd == "hash") {
+            if (argc < 3) {
+                std::cerr << "Usage: igris hash <file>\n";
+                return 1;
+            }
+            if (!igris::safe::is_available()) {
+                std::cerr << "Error: igris_safe.dll not found.\n";
+                return 1;
+            }
+            std::string hex;
+            if (!igris::safe::sha256_file(argv[2], hex)) {
+                std::cerr << "Error: failed to hash file: " << argv[2] << "\n";
+                return 1;
+            }
+            std::cout << hex << "  " << argv[2] << "\n";
+            return 0;
+        }
         if (cmd == "deps") return igris::pm::cmd_deps(argc, argv);
         if (cmd == "fetch") return cmd_fetch(argc, argv);
 

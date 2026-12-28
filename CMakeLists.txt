@@ -41,6 +41,7 @@ add_library(igris_core STATIC
     src/pm/db.cpp
     src/pm/winget.cpp
     src/pm/deps.cpp
+    src/pm/safe_bridge.cpp
     src/pm/cli.cpp
 )
 target_include_directories(igris_core PUBLIC src)

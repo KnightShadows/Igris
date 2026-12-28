@@ -2,6 +2,7 @@
 #include "db.hpp"
 #include "deps.hpp"
 #include "process.hpp"
+#include "safe_bridge.hpp"
 #include "winget.hpp"
 
 #include <algorithm>
@@ -353,6 +354,7 @@ int cmd_doctor(int argc, char** argv) {
     std::cout << "\nIGRIS Doctor\n" << std::string(40, '-') << "\n";
     std::cout << "  Admin privileges : " << (is_process_admin() ? "Yes (elevated)" : "No (standard user)") << "\n";
     std::cout << "  WinGet CLI       : " << find_winget_exe() << "\n";
+    std::cout << "  Rust safety core : " << (igris::safe::is_available() ? "[OK] igris_safe.dll loaded" : "[MISS] not found") << "\n";
     std::cout << "  Database         : " << db.path() << " (schema v" << db.schema_version() << ")\n";
     std::string integrity;
     const bool ok = db.check_integrity(integrity);

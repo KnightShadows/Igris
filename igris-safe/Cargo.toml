@@ -1,0 +1,11 @@
+[package]
+name = "igris-safe"
+version = "0.1.0"
+edition = "2021"
+description = "Memory-safe validation, Zip-Slip guard, installer detection, and SHA-256 core for IGRIS"
+
+[lib]
+name = "igris_safe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
