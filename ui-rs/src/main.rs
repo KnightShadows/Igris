@@ -170,10 +170,13 @@ fn main() -> io::Result<()> {
         app.navigate_or_search(&mut engine, &initial, true, false);
     }
 
+    let mut last_sixel_key: Option<(usize, bool, i32, i32, String)> = None;
+
     while !app.should_quit {
         if let Some(url) = app.pending_play_url.take() {
             let bin = engine.binary_path().clone();
             app.status = run_media_player(&mut terminal, &bin, &url);
+            last_sixel_key = None;
             let _ = terminal.clear();
             continue;
         }
@@ -184,6 +187,29 @@ fn main() -> io::Result<()> {
         }
 
         terminal.draw(|f| ui::render(f, &app))?;
+
+        // Overlay razor-sharp Sixel / Kitty pixels inside the viewport Rect without erasing chrome.
+        if app.current().visual_mode && app.mode == Mode::Normal {
+            let key = (
+                app.active_tab,
+                app.show_bookmarks_bar,
+                app.viewport_width,
+                app.viewport_height,
+                app.current().address.clone(),
+            );
+            if last_sixel_key.as_ref() != Some(&key) {
+                if let Some(sixel) = &app.current().visual_sixel {
+                    use std::io::Write;
+                    let top_row = if app.show_bookmarks_bar { 6 } else { 5 };
+                    let mut stdout = io::stdout();
+                    let _ = write!(stdout, "\x1b[{};1H{}", top_row, sixel);
+                    let _ = stdout.flush();
+                    last_sixel_key = Some(key);
+                }
+            }
+        } else {
+            last_sixel_key = None;
+        }
 
         if !event::poll(Duration::from_millis(80))? {
             continue;

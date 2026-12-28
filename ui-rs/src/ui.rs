@@ -259,6 +259,11 @@ fn render_bookmarks_bar(f: &mut Frame, app: &App, area: Rect) {
 fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
     let tab = app.current();
     if tab.visual_mode {
+        if tab.visual_sixel.is_some() {
+            // Clear viewport area; main loop overlays the crisp Sixel/Kitty stream at this Rect.
+            f.render_widget(Block::default().style(Style::default().bg(BG_OBSIDIAN)), area);
+            return;
+        }
         if let Some(frame) = &tab.visual {
             render_visual_frame(f, frame, area);
             return;

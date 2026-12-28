@@ -152,6 +152,7 @@ type RenderRgb24Fn = unsafe extern "C" fn(
     *mut c_int,
     *mut c_int,
 ) -> *const u8;
+type RenderSixelFn = unsafe extern "C" fn(u64, *const c_char, c_int, c_int) -> *const c_char;
 
 #[cfg(windows)]
 mod dynlib {
@@ -267,6 +268,7 @@ struct FfiBackend {
     toggle_bookmark_fn: ToggleBookmarkFn,
     save_page_fn: Option<SavePageFn>,
     render_rgb24_fn: Option<RenderRgb24Fn>,
+    render_sixel_fn: Option<RenderSixelFn>,
 }
 
 impl FfiBackend {
@@ -293,6 +295,9 @@ impl FfiBackend {
             let render_rgb24_fn: Option<RenderRgb24Fn> = lib
                 .symbol("igris_engine_render_rgb24")
                 .map(|p| std::mem::transmute(p));
+            let render_sixel_fn: Option<RenderSixelFn> = lib
+                .symbol("igris_engine_render_sixel")
+                .map(|p| std::mem::transmute(p));
 
             let handle = create_fn();
             if handle == 0 {
@@ -312,6 +317,7 @@ impl FfiBackend {
                 toggle_bookmark_fn,
                 save_page_fn,
                 render_rgb24_fn,
+                render_sixel_fn,
             })
         }
     }
@@ -386,6 +392,18 @@ impl FfiBackend {
         } else {
             Err("Save page unavailable".to_string())
         }
+    }
+
+    fn render_sixel(&mut self, url: &str, max_px_w: i32, max_px_h: i32) -> Result<String, String> {
+        let Some(f) = self.render_sixel_fn else {
+            return Err("Sixel renderer unavailable in igris_ffi.dll".to_string());
+        };
+        let cu = CString::new(url).map_err(|e| e.to_string())?;
+        let ptr = unsafe { f(self.handle, cu.as_ptr(), max_px_w, max_px_h) };
+        if ptr.is_null() {
+            return Err("Failed to capture visual page".to_string());
+        }
+        Ok(unsafe { Self::cstr_to_string(ptr) })
     }
 
     fn render_visual(
@@ -793,6 +811,13 @@ impl EngineClient {
         match &mut self.backend {
             Backend::Ffi(f) => f.save_page(url),
             Backend::Mcp(_) => Err("Save page requires direct FFI link".to_string()),
+        }
+    }
+
+    pub fn render_sixel(&mut self, url: &str, max_px_w: i32, max_px_h: i32) -> Result<String, String> {
+        match &mut self.backend {
+            Backend::Ffi(f) => f.render_sixel(url, max_px_w, max_px_h),
+            Backend::Mcp(_) => Err("Sixel mode requires direct FFI link".to_string()),
         }
     }
 

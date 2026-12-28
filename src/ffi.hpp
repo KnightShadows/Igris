@@ -47,14 +47,20 @@ IGRIS_FFI_API const char* igris_engine_status(std::uint64_t handle);
 IGRIS_FFI_API int igris_engine_toggle_bookmark(std::uint64_t handle, const char* title, const char* url);
 IGRIS_FFI_API const char* igris_engine_save_page(std::uint64_t handle, const char* url);
 
-// Render a URL via Obscura into a compact RGB24 pixel buffer sized to fit inside
-// the terminal viewport (out_w x out_h, where out_h is even for half-block cells).
-// Returns nullptr on failure. Buffer is owned by the engine handle.
+// Render a URL via headless Chrome/Edge (fallback Obscura) into a compact RGB24
+// pixel buffer sized for half-block fallback (out_w x out_h, out_h even).
 IGRIS_FFI_API const unsigned char* igris_engine_render_rgb24(std::uint64_t handle,
                                                              const char* url,
                                                              int max_cols,
                                                              int max_rows,
                                                              int* out_w,
                                                              int* out_h);
+
+// Render a URL into crisp Sixel (Windows Terminal) or Kitty pixel escape sequence
+// scaled up to max_px_w x max_px_h. Returns nullptr on failure.
+IGRIS_FFI_API const char* igris_engine_render_sixel(std::uint64_t handle,
+                                                    const char* url,
+                                                    int max_px_w,
+                                                    int max_px_h);
 
 } // extern "C"
