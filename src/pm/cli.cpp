@@ -1,6 +1,7 @@
 #include "cli.hpp"
 #include "db.hpp"
 #include "deps.hpp"
+#include "installer.hpp"
 #include "process.hpp"
 #include "safe_bridge.hpp"
 #include "sources.hpp"
@@ -200,8 +201,14 @@ int cmd_pm_search(int argc, char** argv) {
 int cmd_install(int argc, char** argv) {
     const std::string query = first_positional(argc, argv);
     if (query.empty()) {
-        std::cerr << "Usage: igris install <package|id> [--version ver] [--quiet]\n";
+        std::cerr << "Usage: igris install <package|id|url|file> [--version ver] [--sha256 hex] [--allow-script] [--quiet]\n";
         return 1;
+    }
+    // Seamlessly route URLs and direct installer files (.exe/.msi/.zip/.ps1) to install-file.
+    const bool is_url = (query.rfind("http://", 0) == 0 || query.rfind("https://", 0) == 0);
+    const std::string kind = igris::safe::detect_installer(query);
+    if (is_url || kind == "exe" || kind == "msi" || kind == "zip" || kind == "ps1") {
+        return cmd_install_file(argc, argv);
     }
     std::string version;
     for (int i = 2; i < argc - 1; ++i) {
