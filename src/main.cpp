@@ -11,11 +11,14 @@
 #include "pm/toolchains.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -48,7 +51,9 @@ void print_usage() {
               << "  igris js|npm|py|pip|uv|cpp|beru|rs|cargo <args...>  Fastest ecosystem runner (bun/uv/beru/cargo)\n"
               << "  igris new <cpp|rs|py|js> <name>        Scaffold a new project via beru/cargo/uv/bun\n"
               << "  igris completions <pwsh|bash|zsh|fish> Print shell tab-completion script\n"
-              << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
+              << "  igris web <query>                      Quick DuckDuckGo Instant Answer lookup\n"
+              << "  igris self-update                      Download & apply latest IGRIS release\n"
+              << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (--urls file.txt for parallel)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
               << "Fetch options:\n"
@@ -67,8 +72,54 @@ void print_usage() {
 
 int cmd_fetch(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "Usage: igris fetch <url> [-X VERB] [-H \"K: V\"] [-d body|@file] [-o file] [-i] [-I] [-f] [-s] [-t sec]\n";
+        std::cerr << "Usage: igris fetch <url> [-X VERB] [-H \"K: V\"] [-d body|@file] [-o file] [-C] [-i] [-I] [-f] [-s] [-t sec] [--urls file.txt]\n";
         return 1;
+    }
+
+    // Parallel batch download mode: `igris fetch --urls urls.txt`
+    for (int i = 2; i < argc - 1; ++i) {
+        if (std::string(argv[i]) == "--urls") {
+            std::ifstream fin(argv[i + 1]);
+            if (!fin) {
+                std::cerr << "Error: cannot read URL list: " << argv[i + 1] << "\n";
+                return 1;
+            }
+            std::vector<std::string> urls;
+            std::string line;
+            while (std::getline(fin, line)) {
+                while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+                while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.erase(line.begin());
+                if (!line.empty() && line.front() != '#') urls.push_back(line);
+            }
+            if (urls.empty()) {
+                std::cerr << "No URLs found in " << argv[i + 1] << "\n";
+                return 1;
+            }
+            std::vector<std::future<bool>> futs;
+            for (const auto& u : urls) {
+                futs.push_back(std::async(std::launch::async, [u]() {
+                    if (!igris::safe::validate_url(u)) return false;
+                    scout::HttpRequestOptions o;
+                    o.timeout_ms = 30000;
+                    o.max_body_bytes = 256 * 1024 * 1024;
+                    const auto r = scout::http_request(u, o);
+                    if (!r.ok()) return false;
+                    const auto slash = u.find_last_of('/');
+                    const std::string raw_name = (slash == std::string::npos) ? "download.bin" : u.substr(slash + 1);
+                    const std::string fname = igris::safe::sanitize_filename(raw_name.empty() ? "download.bin" : raw_name);
+                    std::ofstream out(fname, std::ios::binary | std::ios::trunc);
+                    if (!out) return false;
+                    out.write(r.body.data(), static_cast<std::streamsize>(r.body.size()));
+                    std::cerr << "[OK] " << fname << " (" << r.body.size() << " bytes, "
+                              << std::fixed << std::setprecision(1) << r.elapsed_ms << " ms)\n";
+                    return true;
+                }));
+            }
+            int ok = 0;
+            for (auto& f : futs) if (f.get()) ++ok;
+            std::cout << "Downloaded " << ok << "/" << urls.size() << " file(s).\n";
+            return (ok == static_cast<int>(urls.size())) ? 0 : 1;
+        }
     }
 
     std::string url;
@@ -369,6 +420,76 @@ int main(int argc, char** argv) {
             return pr.exit_code;
         }
         if (cmd == "fetch") return cmd_fetch(argc, argv);
+        if (cmd == "web") {
+            if (argc < 3) {
+                std::cerr << "Usage: igris web <query>\n";
+                return 1;
+            }
+            std::string q;
+            for (int i = 2; i < argc; ++i) {
+                if (i > 2) q += '+';
+                for (unsigned char c : std::string(argv[i])) {
+                    if (std::isalnum(c) || c == '-' || c == '_') q.push_back(static_cast<char>(c));
+                    else if (c == ' ') q.push_back('+');
+                    else {
+                        static constexpr char kHex[] = "0123456789ABCDEF";
+                        q.push_back('%'); q.push_back(kHex[c >> 4]); q.push_back(kHex[c & 15]);
+                    }
+                }
+            }
+            const auto r = scout::http_get("https://api.duckduckgo.com/?q=" + q + "&format=json&no_html=1&skip_disambig=1", 12000);
+            if (!r.ok()) {
+                std::cerr << "Error: " << (r.error.empty() ? ("HTTP " + std::to_string(r.status_code)) : r.error) << "\n";
+                return 1;
+            }
+            auto get_field = [&](const std::string& key) -> std::string {
+                const std::string needle = "\"" + key + "\":\"";
+                const auto p = r.body.find(needle);
+                if (p == std::string::npos) return "";
+                std::size_t i = p + needle.size();
+                std::string out;
+                while (i < r.body.size() && r.body[i] != '"') {
+                    if (r.body[i] == '\\' && i + 1 < r.body.size()) {
+                        const char e = r.body[i + 1];
+                        if (e == 'n') out.push_back('\n');
+                        else out.push_back(e);
+                        i += 2;
+                    } else {
+                        out.push_back(r.body[i++]);
+                    }
+                }
+                return out;
+            };
+            const std::string heading = get_field("Heading");
+            const std::string abs = get_field("AbstractText");
+            const std::string src = get_field("AbstractURL");
+            if (!heading.empty()) std::cout << heading << "\n";
+            if (!abs.empty()) std::cout << abs << "\n";
+            if (!src.empty()) std::cout << "Source: " << src << "\n";
+            if (heading.empty() && abs.empty()) {
+                std::cout << "No instant answer found. Try a more specific query or `igris search <pkg> --online`.\n";
+            }
+            return 0;
+        }
+        if (cmd == "self-update") {
+#ifdef _WIN32
+            std::cout << "Updating IGRIS from KnightShadows/Igris latest release...\n";
+            const auto pr = igris::pm::run_process(
+                "powershell",
+                {"-NoProfile", "-Command",
+                 "irm https://raw.githubusercontent.com/KnightShadows/Igris/main/install.ps1 | iex"},
+                120000);
+#else
+            std::cout << "Updating IGRIS from KnightShadows/Igris latest release...\n";
+            const auto pr = igris::pm::run_process(
+                "sh",
+                {"-c", "curl -fsSL https://raw.githubusercontent.com/KnightShadows/Igris/main/install.sh | sh"},
+                120000);
+#endif
+            if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+            if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+            return pr.exit_code;
+        }
 
         std::cerr << "Unknown command: " << cmd << "\n\n";
         print_usage();

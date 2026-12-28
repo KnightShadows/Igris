@@ -250,8 +250,19 @@ int cmd_sys(int argc, char** argv) {
         return 1;
 #endif
     }
+    if (sub == "fw") {
+#ifdef _WIN32
+        const auto pr = run_process("netsh", {"advfirewall", "firewall", "show", "rule", "name=all"}, 25000);
+        if (!pr.launched) { std::cerr << "Error: " << pr.error << "\n"; return 1; }
+        print_filtered_lines(pr.stdout_text, arg.empty() ? "Rule Name:" : arg, false);
+        return pr.exit_code;
+#else
+        std::cerr << "Error: sys fw is Windows-only.\n";
+        return 1;
+#endif
+    }
 
-    std::cerr << "Usage: igris sys <info|disk|ports [filter]|ps [filter]|kill <pid|name>|services [filter]|startup|ip|clean [--dry-run]>\n";
+    std::cerr << "Usage: igris sys <info|disk|ports [filter]|ps [filter]|kill <pid|name>|services [filter]|startup|fw [filter]|ip|clean [--dry-run]>\n";
     return 1;
 }
 
