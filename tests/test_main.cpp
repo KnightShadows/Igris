@@ -5,6 +5,7 @@
 #include "pm/installer.hpp"
 #include "pm/process.hpp"
 #include "pm/profiles.hpp"
+#include "pm/sources.hpp"
 #include "pm/winget.hpp"
 
 #include <cstdlib>
@@ -120,6 +121,15 @@ void test_phases_3_4_5() {
     check(igris::pm::parse_profile_json(json, parsed), "profile parse ok");
     check(parsed.name == "developer", "profile name roundtrip");
     check(parsed.packages.size() == 2 && parsed.packages[1] == "Git.Git", "profile packages roundtrip");
+
+    // Multi-source parsers (Scoop & GitHub)
+    const auto sh = igris::pm::parse_scoop_search(
+        "Results from local buckets...\nName   Version\n----   -------\nripgrep 14.1.1\nfd     10.2.0\n");
+    check(sh.size() == 2 && sh[0].id == "ripgrep", "scoop search parser");
+
+    const auto gh = igris::pm::parse_github_search_json(
+        "{\"items\":[{\"full_name\":\"BurntSushi/ripgrep\"},{\"full_name\":\"sharkdp/fd\"}]}");
+    check(gh.size() == 2 && gh[0].id == "BurntSushi/ripgrep", "github search json parser");
 }
 
 } // namespace

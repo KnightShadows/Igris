@@ -4,6 +4,7 @@
 #include "pm/installer.hpp"
 #include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
+#include "pm/sources.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -18,7 +19,8 @@ void print_usage() {
     std::cout << "IGRIS v0.2.0 - Intelligent Windows Package & Dependency Manager\n"
               << "One system. Every dependency. Complete control.\n\n"
               << "Usage:\n"
-              << "  igris search <query> [--json]          Search packages via WinGet\n"
+              << "  igris search <query> [--json]          Search WinGet, Scoop, Choco & GitHub (--online)\n"
+              << "  igris sources                          Show detected package managers & sources\n"
               << "  igris install <pkg|id> [options]       Install & track package + dependencies\n"
               << "  igris install-file <path|url> [opts]   Install EXE/MSI/ZIP/PS1 with SHA-256 & Zip-Slip guard\n"
               << "  igris uninstall <pkg|id>               Remove package (preserves shared runtimes)\n"
@@ -189,6 +191,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "search") return igris::pm::cmd_pm_search(argc, argv);
+        if (cmd == "sources") return igris::pm::cmd_sources(argc, argv);
         if (cmd == "install") return igris::pm::cmd_install(argc, argv);
         if (cmd == "install-file") return igris::pm::cmd_install_file(argc, argv);
         if (cmd == "uninstall") return igris::pm::cmd_uninstall(argc, argv);

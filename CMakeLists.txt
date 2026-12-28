@@ -40,6 +40,7 @@ add_library(igris_core STATIC
     src/pm/process.cpp
     src/pm/db.cpp
     src/pm/winget.cpp
+    src/pm/sources.cpp
     src/pm/deps.cpp
     src/pm/safe_bridge.cpp
     src/pm/installer.cpp

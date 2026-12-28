@@ -3,6 +3,7 @@
 #include "deps.hpp"
 #include "process.hpp"
 #include "safe_bridge.hpp"
+#include "sources.hpp"
 #include "winget.hpp"
 
 #include <algorithm>
@@ -120,17 +121,65 @@ void print_entries(const std::vector<WingetEntry>& entries, bool json, bool show
 int cmd_pm_search(int argc, char** argv) {
     const std::string q = first_positional(argc, argv);
     if (q.empty()) {
-        std::cerr << "Usage: igris pkg search <query> [--json]\n";
+        std::cerr << "Usage: igris search <query> [--json] [--online]\n";
         return 1;
     }
     const bool json = has_flag(argc, argv, "--json");
+    const bool force_online = has_flag(argc, argv, "--online");
+
     std::string err;
-    const auto entries = winget_search(q, err);
-    if (!err.empty() && entries.empty()) {
-        std::cerr << "Error: " << err << "\n";
+    auto entries = winget_search(q, err);
+
+    if (!entries.empty() && !force_online) {
+        print_entries(entries, json, false);
+        return 0;
+    }
+
+    // Fallback: Scoop / Chocolatey / GitHub online search
+    std::vector<SourceSearchHit> hits;
+    if (scoop_available()) {
+        auto sh = scoop_search(q);
+        hits.insert(hits.end(), sh.begin(), sh.end());
+    }
+    if (choco_available()) {
+        auto ch = choco_search(q);
+        hits.insert(hits.end(), ch.begin(), ch.end());
+    }
+    if (hits.empty() || force_online) {
+        auto gh = github_search(q);
+        hits.insert(hits.end(), gh.begin(), gh.end());
+    }
+
+    if (json) {
+        std::cout << "[";
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            if (i > 0) std::cout << ",";
+            std::cout << "{\"source\":\"" << json_esc(hits[i].source)
+                      << "\",\"name\":\"" << json_esc(hits[i].name)
+                      << "\",\"id\":\"" << json_esc(hits[i].id)
+                      << "\",\"version\":\"" << json_esc(hits[i].version)
+                      << "\",\"url\":\"" << json_esc(hits[i].extra) << "\"}";
+        }
+        std::cout << "]\n";
+        return 0;
+    }
+
+    if (!entries.empty()) {
+        print_entries(entries, false, false);
+        std::cout << "\n";
+    }
+    if (hits.empty() && entries.empty()) {
+        std::cout << "No packages found in WinGet, Scoop, Chocolatey, or GitHub for '" << q << "'.\n";
         return 1;
     }
-    print_entries(entries, json, false);
+    if (!hits.empty()) {
+        std::cout << "Online / Alternative Sources:\n" << std::string(78, '-') << "\n";
+        for (const auto& h : hits) {
+            std::cout << "  [" << std::setw(6) << std::left << h.source << "] "
+                      << std::setw(34) << h.id << " "
+                      << (h.extra.empty() ? h.version : h.extra) << "\n";
+        }
+    }
     return 0;
 }
 
@@ -151,14 +200,39 @@ int cmd_install(int argc, char** argv) {
 
     std::string resolved_name;
     std::string err;
-    const std::string pkg_id = resolve_package_id(query, resolved_name, err);
+    std::string pkg_id = resolve_package_id(query, resolved_name, err);
+    std::string winning_source = "winget";
     if (pkg_id.empty()) {
-        std::cerr << "Error: " << err << "\n";
+        // Auto-fallback to Scoop or Chocolatey if installed
+        if (scoop_available()) {
+            const auto sh = scoop_search(query);
+            if (!sh.empty()) {
+                pkg_id = sh.front().id;
+                resolved_name = sh.front().name;
+                winning_source = "scoop";
+            }
+        }
+        if (pkg_id.empty() && choco_available()) {
+            const auto ch = choco_search(query);
+            if (!ch.empty()) {
+                pkg_id = ch.front().id;
+                resolved_name = ch.front().name;
+                winning_source = "choco";
+            }
+        }
+    }
+    if (pkg_id.empty()) {
+        std::cerr << "Not found in local package managers. Searching GitHub online...\n";
+        const auto gh = github_search(query);
+        for (const auto& h : gh) {
+            std::cerr << "  [github] " << h.id << "  ->  " << h.extra << "\n";
+        }
+        std::cerr << "Tip: download a release asset and run: igris install-file <url>\n";
         return 1;
     }
     if (!quiet) {
         std::cout << "  Package: " << pkg_id << "\n"
-                  << "  Source:  WinGet\n\nChecking dependencies...\n";
+                  << "  Source:  " << winning_source << "\n\nChecking dependencies...\n";
     }
 
     sync_detected_runtimes(db);
@@ -171,8 +245,10 @@ int cmd_install(int argc, char** argv) {
     }
 
     if (!quiet) std::cout << "\nInstalling package...\n";
-    const auto pr = winget_install(pkg_id, version);
-    db.record_history(pkg_id, "install", pr.exit_code, strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
+    const auto pr = (winning_source == "scoop")
+                        ? scoop_install(pkg_id)
+                        : ((winning_source == "choco") ? choco_install(pkg_id) : winget_install(pkg_id, version));
+    db.record_history(pkg_id, "install:" + winning_source, pr.exit_code, strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
     if (!pr.launched || pr.exit_code != 0) {
         std::cerr << "  [FAIL] Installation failed (exit " << pr.exit_code << ")\n";
         if (!pr.error.empty()) std::cerr << "  " << pr.error << "\n";
@@ -183,8 +259,8 @@ int cmd_install(int argc, char** argv) {
     rec.name = resolved_name.empty() ? pkg_id : resolved_name;
     rec.winget_id = pkg_id;
     rec.installed_version = version;
-    rec.source = "winget";
-    rec.install_method = "winget";
+    rec.source = winning_source;
+    rec.install_method = winning_source;
     rec.status = "installed";
     const auto db_pkg_id = db.upsert_package(rec);
 
