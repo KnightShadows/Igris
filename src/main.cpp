@@ -2,6 +2,7 @@
 #include "pm/cli.hpp"
 #include "pm/env.hpp"
 #include "pm/installer.hpp"
+#include "pm/process.hpp"
 #include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
 #include "pm/sources.hpp"
@@ -38,6 +39,7 @@ void print_usage() {
               << "  igris history [--json]                 Show installation & operation history\n"
               << "  igris doctor                           Inspect system, WinGet, DB & runtimes\n"
               << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
+              << "  igris git <args...>                    Run Git commands (auto-checks if Git is installed)\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
@@ -221,6 +223,25 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "deps") return igris::pm::cmd_deps(argc, argv);
+        if (cmd == "git") {
+            std::vector<std::string> git_args;
+            for (int i = 2; i < argc; ++i) {
+                git_args.emplace_back(argv[i]);
+            }
+            if (git_args.empty()) {
+                std::cerr << "Usage: igris git <args...> (e.g. igris git status, igris git clone <url>)\n";
+                return 1;
+            }
+            const auto pr = igris::pm::run_process("git", git_args, 300000);
+            if (!pr.launched) {
+                std::cerr << "Error: Git is not installed or not on PATH.\n"
+                          << "Tip: install it with `igris install Git.Git`\n";
+                return 1;
+            }
+            if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+            if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+            return pr.exit_code;
+        }
         if (cmd == "fetch") return cmd_fetch(argc, argv);
 
         std::cerr << "Unknown command: " << cmd << "\n\n";
