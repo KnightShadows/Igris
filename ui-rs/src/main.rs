@@ -57,7 +57,7 @@ fn main() -> io::Result<()> {
         }
     };
 
-    let stats = engine.status();
+    let stats = format!("[{}]  {}", engine.mode_label(), engine.status());
     let mut app = App::new(stats);
     let mut terminal = setup_terminal()?;
 
@@ -119,6 +119,19 @@ fn main() -> io::Result<()> {
                 }
                 if ctrl && key.code == KeyCode::Char('p') {
                     app.request_play_current();
+                    continue;
+                }
+                if ctrl && key.code == KeyCode::Char('d') {
+                    let title = app.current().title.clone();
+                    let url = app.current().address.clone();
+                    if !url.is_empty() {
+                        match engine.toggle_bookmark(&title, &url) {
+                            Ok(true) => app.status = format!("Bookmarked {}", url),
+                            Ok(false) => app.status = format!("Removed bookmark {}", url),
+                            Err(e) => app.status = e,
+                        }
+                        app.engine_stats = format!("[{}]  {}", engine.mode_label(), engine.status());
+                    }
                     continue;
                 }
                 if ctrl && key.code == KeyCode::Char('b') {

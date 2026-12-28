@@ -212,7 +212,7 @@ impl App {
             }
         }
 
-        self.engine_stats = engine.status();
+        self.engine_stats = format!("[{}]  {}", engine.mode_label(), engine.status());
         self.mode = Mode::Normal;
     }
 
