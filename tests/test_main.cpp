@@ -1,7 +1,10 @@
 #include "net.hpp"
 #include "pm/db.hpp"
 #include "pm/deps.hpp"
+#include "pm/env.hpp"
+#include "pm/installer.hpp"
 #include "pm/process.hpp"
+#include "pm/profiles.hpp"
 #include "pm/winget.hpp"
 
 #include <cstdlib>
@@ -97,6 +100,28 @@ void test_runtime_inference_and_net() {
     check(scout::is_blocked_url("https://doubleclick.net/ad"), "adblock domain check");
 }
 
+void test_phases_3_4_5() {
+    // Phase 3 helper
+    check(igris::pm::hex_equals_ci("AbCd01", "abcd01"), "hex_equals_ci match");
+    check(!igris::pm::hex_equals_ci("abcd", "abce"), "hex_equals_ci mismatch");
+
+    // Phase 4 PATH inspector (duplicate & non-existent detection)
+    const auto entries = igris::pm::inspect_path_string("C:\\NoSuchDir_IGRIS_1;C:\\NoSuchDir_IGRIS_1\\");
+    check(entries.size() == 2, "env path entry count");
+    if (entries.size() == 2) {
+        check(!entries[0].exists, "env detects broken path");
+        check(entries[1].duplicate, "env detects duplicate path");
+    }
+
+    // Phase 5 profile JSON round-trip
+    igris::pm::ProfileRecord orig{"developer", "Dev setup", {"Microsoft.VisualStudioCode", "Git.Git"}};
+    const std::string json = igris::pm::serialize_profile_json(orig);
+    igris::pm::ProfileRecord parsed;
+    check(igris::pm::parse_profile_json(json, parsed), "profile parse ok");
+    check(parsed.name == "developer", "profile name roundtrip");
+    check(parsed.packages.size() == 2 && parsed.packages[1] == "Git.Git", "profile packages roundtrip");
+}
+
 } // namespace
 
 int main() {
@@ -104,6 +129,7 @@ int main() {
     test_winget_parser();
     test_pm_db_and_safe_deps();
     test_runtime_inference_and_net();
+    test_phases_3_4_5();
     if (g_failed > 0) {
         std::cerr << g_failed << " test(s) failed.\n";
         return 1;

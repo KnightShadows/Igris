@@ -1,5 +1,8 @@
 #include "net.hpp"
 #include "pm/cli.hpp"
+#include "pm/env.hpp"
+#include "pm/installer.hpp"
+#include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
 
 #include <algorithm>
@@ -17,6 +20,7 @@ void print_usage() {
               << "Usage:\n"
               << "  igris search <query> [--json]          Search packages via WinGet\n"
               << "  igris install <pkg|id> [options]       Install & track package + dependencies\n"
+              << "  igris install-file <path|url> [opts]   Install EXE/MSI/ZIP/PS1 with SHA-256 & Zip-Slip guard\n"
               << "  igris uninstall <pkg|id>               Remove package (preserves shared runtimes)\n"
               << "  igris upgrade <pkg|id> | --all         Upgrade one or all packages\n"
               << "  igris list [--igris-only] [--json]     List installed packages\n"
@@ -27,6 +31,8 @@ void print_usage() {
               << "  igris deps why <dep>                   Show why a dependency is installed\n"
               << "  igris deps reverse <dep>               Show packages depending on a runtime\n"
               << "  igris deps cleanup                     Show safe unused IGRIS-managed deps\n"
+              << "  igris env <path|doctor|get|add-path>   Inspect & safely manage Windows PATH/env\n"
+              << "  igris profile <cmd> [args]             Create, add, install, export/import profiles\n"
               << "  igris history [--json]                 Show installation & operation history\n"
               << "  igris doctor                           Inspect system, WinGet, DB & runtimes\n"
               << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
@@ -184,6 +190,7 @@ int main(int argc, char** argv) {
         }
         if (cmd == "search") return igris::pm::cmd_pm_search(argc, argv);
         if (cmd == "install") return igris::pm::cmd_install(argc, argv);
+        if (cmd == "install-file") return igris::pm::cmd_install_file(argc, argv);
         if (cmd == "uninstall") return igris::pm::cmd_uninstall(argc, argv);
         if (cmd == "upgrade") return igris::pm::cmd_upgrade(argc, argv);
         if (cmd == "list") return igris::pm::cmd_list(argc, argv);
@@ -191,6 +198,8 @@ int main(int argc, char** argv) {
         if (cmd == "outdated") return igris::pm::cmd_outdated(argc, argv);
         if (cmd == "history") return igris::pm::cmd_history(argc, argv);
         if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
+        if (cmd == "env") return igris::pm::cmd_env(argc, argv);
+        if (cmd == "profile") return igris::pm::cmd_profile(argc, argv);
         if (cmd == "hash") {
             if (argc < 3) {
                 std::cerr << "Usage: igris hash <file>\n";

@@ -1,0 +1,219 @@
+#include "installer.hpp"
+#include "db.hpp"
+#include "process.hpp"
+#include "safe_bridge.hpp"
+#include "../net.hpp"
+
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace igris::pm {
+
+namespace {
+
+std::string default_dir(const char* sub) {
+#ifdef _WIN32
+    if (const char* up = std::getenv("USERPROFILE")) {
+        const auto p = std::filesystem::path(up) / ".igris" / sub;
+        std::error_code ec;
+        std::filesystem::create_directories(p, ec);
+        return p.string();
+    }
+#endif
+    std::error_code ec;
+    std::filesystem::create_directories(sub, ec);
+    return sub;
+}
+
+std::string filename_from_source(const std::string& src) {
+    const auto q = src.find_first_of("?#");
+    const std::string clean = (q == std::string::npos) ? src : src.substr(0, q);
+    const auto slash = clean.find_last_of("/\\");
+    const std::string base = (slash == std::string::npos) ? clean : clean.substr(slash + 1);
+    return igris::safe::sanitize_filename(base.empty() ? "download.bin" : base);
+}
+
+bool download_to_file(const std::string& url, const std::string& out_path, std::string& out_err) {
+    if (!igris::safe::validate_url(url)) {
+        out_err = "Rejected unsafe URL: " + url;
+        return false;
+    }
+    scout::HttpRequestOptions opts;
+    opts.timeout_ms = 60000;
+    opts.max_body_bytes = 256 * 1024 * 1024;
+    const auto resp = scout::http_request(url, opts);
+    if (!resp.error.empty() || resp.status_code >= 400) {
+        out_err = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code));
+        return false;
+    }
+    std::ofstream fout(out_path, std::ios::binary | std::ios::trunc);
+    if (!fout) {
+        out_err = "Failed to open output file: " + out_path;
+        return false;
+    }
+    fout.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+    return static_cast<bool>(fout);
+}
+
+} // namespace
+
+bool hex_equals_ci(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int cmd_install_file(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: igris install-file <path|url> [--sha256 <hex>] [--name <name>] [--dir <dest>] [--allow-script]\n";
+        return 1;
+    }
+
+    InstallFileOptions opt;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--sha256" && i + 1 < argc) opt.expected_sha256 = argv[++i];
+        else if (a == "--name" && i + 1 < argc) opt.name = argv[++i];
+        else if (a == "--dir" && i + 1 < argc) opt.dest_dir = argv[++i];
+        else if (a == "--allow-script") opt.allow_script = true;
+        else if (opt.source.empty() && !a.empty() && a.front() != '-') opt.source = a;
+        else {
+            std::cerr << "Unknown option: " << a << "\n";
+            return 1;
+        }
+    }
+    if (opt.source.empty()) {
+        std::cerr << "Error: missing file path or URL.\n";
+        return 1;
+    }
+
+    std::string local_path = opt.source;
+    const bool is_url = (opt.source.rfind("http://", 0) == 0 || opt.source.rfind("https://", 0) == 0);
+    if (is_url) {
+        const std::string dl_dir = default_dir("downloads");
+        local_path = (std::filesystem::path(dl_dir) / filename_from_source(opt.source)).string();
+        std::cout << "Downloading " << opt.source << "...\n";
+        std::string dl_err;
+        if (!download_to_file(opt.source, local_path, dl_err)) {
+            std::cerr << "  [FAIL] " << dl_err << "\n";
+            return 1;
+        }
+        std::cout << "  [OK] Saved to " << local_path << "\n";
+    }
+
+    if (!std::filesystem::exists(local_path)) {
+        std::cerr << "Error: file not found: " << local_path << "\n";
+        return 1;
+    }
+
+    const std::string kind = igris::safe::detect_installer(local_path);
+    std::cout << "Detected installer format: " << kind << "\n";
+
+    // Optional / recommended SHA-256 verification via pure Rust igris_safe.dll
+    std::string actual_hash;
+    if (igris::safe::sha256_file(local_path, actual_hash)) {
+        std::cout << "  SHA-256: " << actual_hash << "\n";
+        if (!opt.expected_sha256.empty() && !hex_equals_ci(actual_hash, opt.expected_sha256)) {
+            std::cerr << "  [FAIL] SHA-256 mismatch! Expected: " << opt.expected_sha256 << "\n";
+            return 2;
+        }
+        if (!opt.expected_sha256.empty()) {
+            std::cout << "  [OK] SHA-256 verified via igris-safe\n";
+        }
+    } else if (!opt.expected_sha256.empty()) {
+        std::cerr << "  [FAIL] Could not verify SHA-256 (igris_safe.dll unavailable).\n";
+        return 2;
+    }
+
+    const std::string pkg_name = opt.name.empty()
+        ? igris::safe::sanitize_filename(std::filesystem::path(local_path).stem().string())
+        : opt.name;
+
+    PackageDB db;
+    ProcessResult pr;
+    std::string install_loc = local_path;
+
+    if (kind == "msi") {
+        pr = run_process("msiexec.exe", {"/i", local_path, "/passive", "/norestart"}, 300000);
+    } else if (kind == "exe") {
+        pr = run_process(local_path, {}, 300000);
+    } else if (kind == "zip") {
+        const std::string dest = opt.dest_dir.empty()
+            ? (std::filesystem::path(default_dir("apps")) / pkg_name).string()
+            : opt.dest_dir;
+        install_loc = dest;
+        // Validate all archive entry names through Rust Zip-Slip guard before extracting.
+        const auto list_pr = run_process(
+            "powershell",
+            {"-NoProfile", "-Command",
+             "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+             "[System.IO.Compression.ZipFile]::OpenRead('" + local_path + "').Entries | ForEach-Object { $_.FullName }"},
+            30000);
+        if (list_pr.launched && list_pr.exit_code == 0) {
+            std::size_t pos = 0;
+            const std::string clean = strip_ansi(list_pr.stdout_text);
+            while (pos < clean.size()) {
+                const auto nl = clean.find('\n', pos);
+                std::string entry = (nl == std::string::npos) ? clean.substr(pos) : clean.substr(pos, nl - pos);
+                while (!entry.empty() && (entry.back() == '\r' || entry.back() == ' ')) entry.pop_back();
+                if (!entry.empty() && !igris::safe::is_safe_archive_path(entry)) {
+                    std::cerr << "  [FAIL] Unsafe archive path blocked (Zip-Slip): " << entry << "\n";
+                    return 3;
+                }
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+            }
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(dest, ec);
+        pr = run_process(
+            "powershell",
+            {"-NoProfile", "-Command",
+             "Expand-Archive -LiteralPath '" + local_path + "' -DestinationPath '" + dest + "' -Force"},
+            120000);
+    } else if (kind == "ps1") {
+        if (!opt.allow_script) {
+            std::cerr << "  [BLOCKED] Refusing to execute PowerShell script without --allow-script flag.\n";
+            return 4;
+        }
+        pr = run_process(
+            "powershell",
+            {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", local_path},
+            300000);
+    } else {
+        std::cerr << "  [FAIL] Unsupported installer format: " << kind << "\n";
+        return 1;
+    }
+
+    db.record_history(pkg_name, "install-file:" + kind, pr.exit_code,
+                      strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
+    if (!pr.launched || pr.exit_code != 0) {
+        std::cerr << "  [FAIL] Installation failed (exit " << pr.exit_code << ")\n";
+        if (!pr.error.empty()) std::cerr << "  " << pr.error << "\n";
+        return 1;
+    }
+
+    PackageRecord rec;
+    rec.name = pkg_name;
+    rec.winget_id = "local:" + pkg_name;
+    rec.source = is_url ? "url" : "local";
+    rec.install_location = install_loc;
+    rec.install_method = kind;
+    rec.status = "installed";
+    db.upsert_package(rec);
+
+    std::cout << "  [OK] Installed " << pkg_name << " (" << kind << ") -> " << install_loc << "\n";
+    return 0;
+}
+
+} // namespace igris::pm
