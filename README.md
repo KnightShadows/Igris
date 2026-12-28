@@ -103,10 +103,14 @@ igris deps why vcruntime
 igris deps reverse vcruntime
 igris deps cleanup
 
-# Universal installer (SHA-256 & Zip-Slip verified by Rust core)
-igris install-file https://example.com/tool.zip --sha256 <hex>
+# Universal installer (also works via `igris install <url|file>`)
+igris install https://example.com/tool.zip --sha256 <hex>
 igris install-file setup.msi
 igris install-file script.ps1 --allow-script
+
+# Run Git commands through IGRIS
+igris git status
+igris git clone https://github.com/KnightShadows/Igris.git
 
 # Environment & PATH management
 igris env doctor
