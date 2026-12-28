@@ -1,0 +1,288 @@
+use crate::engine::{EngineClient, ListEntry, SearchResult};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    AddressBar,
+    Find,
+    Bookmarks,
+    History,
+    Downloads,
+    Help,
+}
+
+#[derive(Clone, Debug)]
+pub enum TabContent {
+    Home,
+    Search(Vec<SearchResult>),
+    Page(Vec<String>),
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Tab {
+    pub title: String,
+    pub address: String,
+    pub content: TabContent,
+    pub scroll: usize,
+    pub selected: usize,
+    pub back_stack: Vec<String>,
+    pub forward_stack: Vec<String>,
+}
+
+impl Tab {
+    pub fn home() -> Self {
+        Self {
+            title: "New Tab".to_string(),
+            address: String::new(),
+            content: TabContent::Home,
+            scroll: 0,
+            selected: 0,
+            back_stack: Vec::new(),
+            forward_stack: Vec::new(),
+        }
+    }
+
+    pub fn is_video_url(&self) -> bool {
+        let low = self.address.to_lowercase();
+        low.contains("youtube.com/watch")
+            || low.contains("youtu.be/")
+            || low.contains("youtube.com/shorts/")
+            || low.ends_with(".mp4")
+            || low.ends_with(".webm")
+            || low.ends_with(".mkv")
+            || low.ends_with(".mp3")
+            || low.ends_with(".wav")
+            || low.ends_with(".ogg")
+    }
+}
+
+pub struct App {
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    pub mode: Mode,
+    pub input: String,
+    pub find_query: String,
+    pub modal_items: Vec<ListEntry>,
+    pub modal_selected: usize,
+    pub status: String,
+    pub engine_stats: String,
+    pub should_quit: bool,
+    pub pending_play_url: Option<String>,
+}
+
+impl App {
+    pub fn new(engine_stats: String) -> Self {
+        Self {
+            tabs: vec![Tab::home()],
+            active_tab: 0,
+            mode: Mode::AddressBar,
+            input: String::new(),
+            find_query: String::new(),
+            modal_items: Vec::new(),
+            modal_selected: 0,
+            status: "Ready  |  Type a URL or search query and press Enter".to_string(),
+            engine_stats,
+            should_quit: false,
+            pending_play_url: None,
+        }
+    }
+
+    pub fn current(&self) -> &Tab {
+        &self.tabs[self.active_tab]
+    }
+
+    pub fn current_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active_tab]
+    }
+
+    pub fn new_tab(&mut self) {
+        self.tabs.push(Tab::home());
+        self.active_tab = self.tabs.len() - 1;
+        self.input.clear();
+        self.mode = Mode::AddressBar;
+        self.status = "Opened new tab".to_string();
+    }
+
+    pub fn close_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            self.tabs[0] = Tab::home();
+            self.input.clear();
+            self.mode = Mode::AddressBar;
+            self.status = "Reset last tab".to_string();
+            return;
+        }
+        self.tabs.remove(self.active_tab);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.status = "Closed tab".to_string();
+    }
+
+    pub fn next_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active_tab = (self.active_tab + 1) % self.tabs.len();
+        }
+    }
+
+    pub fn prev_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+        }
+    }
+
+    pub fn looks_like_url(s: &str) -> bool {
+        let t = s.trim();
+        if t.contains(' ') {
+            return false;
+        }
+        t.starts_with("http://")
+            || t.starts_with("https://")
+            || (t.contains('.') && !t.starts_with('.'))
+    }
+
+    pub fn navigate_or_search(&mut self, engine: &mut EngineClient, raw: &str, push_history: bool) {
+        let query = raw.trim().to_string();
+        if query.is_empty() {
+            self.mode = Mode::Normal;
+            return;
+        }
+
+        if push_history {
+            let prev = self.current().address.clone();
+            if !prev.is_empty() && prev != query {
+                self.current_mut().back_stack.push(prev);
+                self.current_mut().forward_stack.clear();
+            }
+        }
+
+        if Self::looks_like_url(&query) {
+            let url = if query.starts_with("http://") || query.starts_with("https://") {
+                query
+            } else {
+                format!("https://{}", query)
+            };
+            self.status = format!("Loading {}...", url);
+            match engine.navigate(&url) {
+                Ok((title, lines)) => {
+                    let tab = self.current_mut();
+                    tab.title = title;
+                    tab.address = url.clone();
+                    tab.content = TabContent::Page(lines);
+                    tab.scroll = 0;
+                    tab.selected = 0;
+                    self.status = if tab.is_video_url() {
+                        "Loaded media page  |  Press Ctrl+P to play in terminal with sound".to_string()
+                    } else {
+                        format!("Loaded {}", url)
+                    };
+                }
+                Err(e) => {
+                    let tab = self.current_mut();
+                    tab.title = "Error".to_string();
+                    tab.address = url;
+                    tab.content = TabContent::Error(e.clone());
+                    tab.scroll = 0;
+                    self.status = e;
+                }
+            }
+        } else {
+            self.status = format!("Searching DDG for \"{}\"...", query);
+            match engine.search(&query) {
+                Ok(results) => {
+                    let count = results.len();
+                    let tab = self.current_mut();
+                    tab.title = format!("Search: {}", query);
+                    tab.address = query.clone();
+                    tab.content = TabContent::Search(results);
+                    tab.scroll = 0;
+                    tab.selected = 0;
+                    self.status = format!(
+                        "{} result(s) for \"{}\"  |  ↑/↓ Select  Enter Open",
+                        count, query
+                    );
+                }
+                Err(e) => {
+                    let tab = self.current_mut();
+                    tab.title = "Search Error".to_string();
+                    tab.address = query;
+                    tab.content = TabContent::Error(e.clone());
+                    self.status = e;
+                }
+            }
+        }
+
+        self.engine_stats = engine.status();
+        self.mode = Mode::Normal;
+    }
+
+    pub fn go_back(&mut self, engine: &mut EngineClient) {
+        if let Some(prev) = self.current_mut().back_stack.pop() {
+            let cur = self.current().address.clone();
+            if !cur.is_empty() {
+                self.current_mut().forward_stack.push(cur);
+            }
+            self.navigate_or_search(engine, &prev, false);
+        } else {
+            self.status = "No previous page in tab history".to_string();
+        }
+    }
+
+    pub fn go_forward(&mut self, engine: &mut EngineClient) {
+        if let Some(next) = self.current_mut().forward_stack.pop() {
+            let cur = self.current().address.clone();
+            if !cur.is_empty() {
+                self.current_mut().back_stack.push(cur);
+            }
+            self.navigate_or_search(engine, &next, false);
+        } else {
+            self.status = "No forward page in tab history".to_string();
+        }
+    }
+
+    pub fn open_selected(&mut self, engine: &mut EngineClient) {
+        let target = match &self.current().content {
+            TabContent::Search(results) => results
+                .get(self.current().selected)
+                .map(|r| r.url.clone()),
+            _ => None,
+        };
+        if let Some(url) = target {
+            self.navigate_or_search(engine, &url, true);
+        }
+    }
+
+    pub fn open_modal(&mut self, engine: &mut EngineClient, mode: Mode) {
+        let res = match mode {
+            Mode::Bookmarks => engine.bookmarks(),
+            Mode::History => engine.history(),
+            Mode::Downloads => engine.downloads(),
+            _ => Ok(Vec::new()),
+        };
+        match res {
+            Ok(items) => {
+                self.modal_items = items;
+                self.modal_selected = 0;
+                self.mode = mode;
+            }
+            Err(e) => {
+                self.status = e;
+            }
+        }
+    }
+
+    pub fn request_play_current(&mut self) {
+        let target = match &self.current().content {
+            TabContent::Search(results) => results
+                .get(self.current().selected)
+                .map(|r| r.url.clone())
+                .unwrap_or_else(|| self.current().address.clone()),
+            _ => self.current().address.clone(),
+        };
+        if target.trim().is_empty() {
+            self.status = "Nothing to play — open a video/audio URL first".to_string();
+        } else {
+            self.pending_play_url = Some(target);
+        }
+    }
+}
