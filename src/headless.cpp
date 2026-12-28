@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -37,7 +38,119 @@ std::string sanitize_url(const std::string& url) {
     return out;
 }
 
+#ifdef _WIN32
+HeadlessResult run_process_capture(const std::string& engine_path,
+                                   const std::string& engine_kind,
+                                   const std::string& cmdline,
+                                   int timeout_ms) {
+    HeadlessResult res;
+    res.engine_path = engine_path;
+    res.engine_kind = engine_kind;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE h_read = nullptr;
+    HANDLE h_write = nullptr;
+    if (!CreatePipe(&h_read, &h_write, &sa, 0)) {
+        res.error = "Failed to create pipe for " + engine_kind;
+        return res;
+    }
+    SetHandleInformation(h_read, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE h_nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = h_write;
+    si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : h_write;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    const BOOL ok = CreateProcessA(
+        nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(h_write);
+    if (h_nul != INVALID_HANDLE_VALUE) CloseHandle(h_nul);
+
+    if (!ok) {
+        CloseHandle(h_read);
+        res.error = "Failed to launch " + engine_kind;
+        return res;
+    }
+
+    constexpr std::size_t kMaxDom = 4 * 1024 * 1024;
+    std::vector<char> buf(32 * 1024);
+    res.html.reserve(64 * 1024);
+    const auto deadline = t0 + std::chrono::milliseconds(timeout_ms);
+
+    while (res.html.size() < kMaxDom) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            TerminateProcess(pi.hProcess, 0);
+            break;
+        }
+        DWORD avail = 0;
+        if (!PeekNamedPipe(h_read, nullptr, 0, nullptr, &avail, nullptr)) {
+            break;
+        }
+        if (avail == 0) {
+            if (WaitForSingleObject(pi.hProcess, 40) == WAIT_OBJECT_0) {
+                DWORD got = 0;
+                while (res.html.size() < kMaxDom &&
+                       ReadFile(h_read, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) && got > 0) {
+                    res.html.append(buf.data(), got);
+                }
+                break;
+            }
+            continue;
+        }
+        const DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, buf.size()));
+        DWORD got = 0;
+        if (!ReadFile(h_read, buf.data(), to_read, &got, nullptr) || got == 0) break;
+        res.html.append(buf.data(), got);
+    }
+
+    WaitForSingleObject(pi.hProcess, 1000);
+    TerminateProcess(pi.hProcess, 0);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(h_read);
+
+    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (res.html.empty()) {
+        res.error = engine_kind + " returned empty DOM (timeout or blocked).";
+        return res;
+    }
+    res.ok = true;
+    return res;
+}
+#endif
+
 } // namespace
+
+std::string find_obscura_binary() {
+#ifdef _WIN32
+    if (const char* up = std::getenv("USERPROFILE")) {
+        const std::string local = std::string(up) + "\\.igris\\bin\\obscura.exe";
+        if (std::filesystem::exists(local)) return local;
+    }
+    if (std::filesystem::exists("obscura.exe")) return "obscura.exe";
+    if (std::filesystem::exists("bin\\obscura.exe")) return "bin\\obscura.exe";
+#else
+    if (const char* home = std::getenv("HOME")) {
+        const std::string local = std::string(home) + "/.igris/bin/obscura";
+        if (std::filesystem::exists(local)) return local;
+    }
+    if (std::filesystem::exists("/usr/local/bin/obscura")) return "/usr/local/bin/obscura";
+    if (std::filesystem::exists("/usr/bin/obscura")) return "/usr/bin/obscura";
+#endif
+    return "";
+}
 
 std::string find_headless_browser() {
 #ifdef _WIN32
@@ -74,6 +187,12 @@ std::string find_headless_browser() {
     return "";
 }
 
+std::string headless_engine_name() {
+    if (!find_obscura_binary().empty()) return "obscura";
+    if (!find_headless_browser().empty()) return "chromium";
+    return "none";
+}
+
 bool looks_like_js_spa(std::string_view html, std::size_t visible_lines) {
     if (visible_lines > 12) return false;
     const std::string low = to_lower_copy(html.substr(0, std::min<std::size_t>(html.size(), 65536)));
@@ -93,112 +212,43 @@ bool looks_like_js_spa(std::string_view html, std::size_t visible_lines) {
 }
 
 HeadlessResult fetch_with_headless(const std::string& url, int timeout_ms) {
-    HeadlessResult res;
-    const auto t0 = std::chrono::steady_clock::now();
-
-    res.engine_path = find_headless_browser();
-    if (res.engine_path.empty()) {
-        res.error = "No Chromium/Edge/Chrome binary found for headless JS rendering.";
-        return res;
-    }
-
     const std::string safe_url = sanitize_url(url);
     if (safe_url.empty() ||
         (safe_url.rfind("http://", 0) != 0 && safe_url.rfind("https://", 0) != 0)) {
-        res.error = "Headless JS engine only supports http/https URLs.";
-        return res;
+        HeadlessResult err;
+        err.error = "Headless JS engine only supports http/https URLs.";
+        return err;
     }
 
 #ifdef _WIN32
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    HANDLE h_read = nullptr;
-    HANDLE h_write = nullptr;
-    if (!CreatePipe(&h_read, &h_write, &sa, 0)) {
-        res.error = "Failed to create pipe for headless browser.";
-        return res;
-    }
-    SetHandleInformation(h_read, HANDLE_FLAG_INHERIT, 0);
-
-    HANDLE h_nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = h_write;
-    si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : h_write;
-
-    PROCESS_INFORMATION pi{};
-    std::string cmd = "\"" + res.engine_path +
-        "\" --headless=new --disable-gpu --no-first-run --no-default-browser-check"
-        " --disable-extensions --disable-sync --mute-audio --virtual-time-budget=6000"
-        " --dump-dom \"" + safe_url + "\"";
-    std::vector<char> mutable_cmd(cmd.begin(), cmd.end());
-    mutable_cmd.push_back('\0');
-
-    const BOOL ok = CreateProcessA(
-        nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(h_write);
-    if (h_nul != INVALID_HANDLE_VALUE) CloseHandle(h_nul);
-
-    if (!ok) {
-        CloseHandle(h_read);
-        res.error = "Failed to launch headless browser process.";
-        return res;
+    // 1. Prefer Obscura (lightweight Rust + V8 headless browser engine)
+    const std::string obscura = find_obscura_binary();
+    if (!obscura.empty()) {
+        const int timeout_sec = std::max(5, timeout_ms / 1000);
+        const std::string cmd = "\"" + obscura + "\" fetch \"" + safe_url +
+            "\" --dump html --timeout " + std::to_string(timeout_sec);
+        HeadlessResult res = run_process_capture(obscura, "obscura", cmd, timeout_ms + 3000);
+        if (res.ok) return res;
     }
 
-    constexpr std::size_t kMaxDom = 4 * 1024 * 1024;
-    std::vector<char> buf(32 * 1024);
-    res.html.reserve(64 * 1024);
-    const auto deadline = t0 + std::chrono::milliseconds(timeout_ms);
-
-    while (res.html.size() < kMaxDom) {
-        if (std::chrono::steady_clock::now() > deadline) {
-            TerminateProcess(pi.hProcess, 0);
-            break;
-        }
-        DWORD avail = 0;
-        if (!PeekNamedPipe(h_read, nullptr, 0, nullptr, &avail, nullptr)) {
-            break;
-        }
-        if (avail == 0) {
-            if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
-                // Drain any remaining bytes after exit
-                DWORD got = 0;
-                while (res.html.size() < kMaxDom &&
-                       ReadFile(h_read, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) && got > 0) {
-                    res.html.append(buf.data(), got);
-                }
-                break;
-            }
-            continue;
-        }
-        const DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, buf.size()));
-        DWORD got = 0;
-        if (!ReadFile(h_read, buf.data(), to_read, &got, nullptr) || got == 0) break;
-        res.html.append(buf.data(), got);
+    // 2. Fallback to installed Chromium / Edge
+    const std::string browser = find_headless_browser();
+    if (!browser.empty()) {
+        const std::string cmd = "\"" + browser +
+            "\" --headless=new --disable-gpu --no-first-run --no-default-browser-check"
+            " --disable-extensions --disable-sync --mute-audio --virtual-time-budget=6000"
+            " --dump-dom \"" + safe_url + "\"";
+        return run_process_capture(browser, "chromium", cmd, timeout_ms);
     }
 
-    WaitForSingleObject(pi.hProcess, 1000);
-    TerminateProcess(pi.hProcess, 0);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    CloseHandle(h_read);
-
-    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (res.html.empty()) {
-        res.error = "Headless browser returned empty DOM (timeout or blocked).";
-        return res;
-    }
-    res.ok = true;
-    return res;
+    HeadlessResult err;
+    err.error = "No Obscura or Chromium/Edge binary found for headless JS rendering.";
+    return err;
 #else
     (void)timeout_ms;
-    res.error = "Headless browser pipe currently implemented for Windows.";
-    return res;
+    HeadlessResult err;
+    err.error = "Headless browser pipe currently implemented for Windows.";
+    return err;
 #endif
 }
 
