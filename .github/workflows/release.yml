@@ -23,18 +23,30 @@ jobs:
             os: windows-latest
             archive: igris-windows-x64.zip
             exe: igris.exe
+            safe_lib: igris_safe.dll
           - name: linux-x64
             os: ubuntu-latest
             archive: igris-linux-x64.tar.gz
             exe: igris
+            safe_lib: libigris_safe.so
           - name: macos-arm64
             os: macos-latest
             archive: igris-macos-arm64.tar.gz
             exe: igris
+            safe_lib: libigris_safe.dylib
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build & test Rust memory-safety core (igris-safe)
+        working-directory: igris-safe
+        run: |
+          cargo test
+          cargo build --release
 
       - name: Install build tools (Windows MSYS2)
         if: runner.os == 'Windows'
@@ -53,7 +65,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install spdlog sqlite
 
-      - name: Configure & Build (Windows)
+      - name: Configure, Build & Test (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
@@ -61,7 +73,7 @@ jobs:
           cmake --build build-release --parallel
           ctest --test-dir build-release --output-on-failure
 
-      - name: Configure & Build (Linux / macOS)
+      - name: Configure, Build & Test (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
           cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DIGRIS_NATIVE_ARCH=OFF
@@ -73,15 +85,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item build-release/igris.exe dist/
-          Copy-Item igris.bat, README.md, LICENSE dist/
+          Copy-Item build-release/${{ matrix.exe }} dist/
+          Copy-Item igris-safe/target/release/${{ matrix.safe_lib }} dist/
+          Copy-Item README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }} -Force
 
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp build-release/igris README.md LICENSE dist/
+          cp build-release/${{ matrix.exe }} igris-safe/target/release/${{ matrix.safe_lib }} README.md LICENSE dist/
           tar -czf ${{ matrix.archive }} -C dist .
 
       - name: Upload artifact

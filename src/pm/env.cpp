@@ -31,7 +31,14 @@ std::string norm_key(const std::string& s) {
     return out;
 }
 
-std::string read_reg_env(HKEY root, const char* subkey, const char* value_name) {
+std::string read_reg_env(
+#ifdef _WIN32
+    HKEY root,
+#else
+    int root,
+#endif
+    const char* subkey,
+    const char* value_name) {
 #ifdef _WIN32
     HKEY hk = nullptr;
     if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return "";
@@ -129,15 +136,20 @@ int cmd_env(int argc, char** argv) {
     const std::string sub = (argc >= 3) ? argv[2] : "path";
 
     if (sub == "path" || sub == "doctor") {
+        int broken = 0, dups = 0;
+#ifdef _WIN32
         const std::string user_path = read_reg_env(HKEY_CURRENT_USER, "Environment", "Path");
         const std::string sys_path = read_reg_env(
             HKEY_LOCAL_MACHINE,
             "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
             "Path");
-        int broken = 0, dups = 0;
         print_path_section("User PATH", user_path, broken, dups);
         std::cout << "\n";
         print_path_section("System PATH", sys_path, broken, dups);
+#else
+        const char* env_p = std::getenv("PATH");
+        print_path_section("PATH", env_p ? env_p : "", broken, dups);
+#endif
         if (sub == "doctor") {
             std::cout << "\nSummary: " << broken << " broken, " << dups << " duplicate entry/entries.\n";
         }
@@ -155,6 +167,10 @@ int cmd_env(int argc, char** argv) {
     }
 
     if (sub == "add-path" && argc >= 4) {
+#ifndef _WIN32
+        std::cerr << "Error: persistent PATH editing is currently Windows-only.\n";
+        return 1;
+#else
         const std::string dir = argv[3];
         bool dry_run = false;
         for (int i = 4; i < argc; ++i) {
@@ -184,6 +200,7 @@ int cmd_env(int argc, char** argv) {
         }
         std::cout << "[OK] Added to User PATH: " << dir << "\n";
         return 0;
+#endif
     }
 
     std::cerr << "Usage: igris env <path|doctor|get <NAME>|add-path <dir> [--dry-run]>\n";

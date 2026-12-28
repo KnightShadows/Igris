@@ -98,12 +98,13 @@ bool choco_available() {
 std::vector<PackageSourceInfo> detect_package_sources() {
     std::vector<PackageSourceInfo> out;
 
+#ifdef _WIN32
     {
         PackageSourceInfo w;
         w.name = "winget";
         w.path = find_winget_exe();
         w.available = std::filesystem::exists(w.path);
-        w.note = "Primary source (GUI & system apps)";
+        w.note = "Primary Windows source (GUI & system apps)";
         out.push_back(std::move(w));
     }
     {
@@ -111,7 +112,7 @@ std::vector<PackageSourceInfo> detect_package_sources() {
         s.name = "scoop";
         s.path = find_scoop_exe();
         s.available = !s.path.empty();
-        s.note = "Best for portable/CLI developer tools (no admin needed)";
+        s.note = "Portable/CLI developer tools (no admin needed)";
         out.push_back(std::move(s));
     }
     {
@@ -119,15 +120,40 @@ std::vector<PackageSourceInfo> detect_package_sources() {
         c.name = "choco";
         c.path = find_choco_exe();
         c.available = !c.path.empty();
-        c.note = "Fallback system package manager";
+        c.note = "Fallback Windows package manager";
         out.push_back(std::move(c));
     }
+#elif defined(__APPLE__)
+    for (const auto& [name, path, note] : std::vector<std::tuple<const char*, const char*, const char*>>{
+             {"brew", "/opt/homebrew/bin/brew", "Primary macOS package manager (Apple Silicon)"},
+             {"brew-intel", "/usr/local/bin/brew", "macOS package manager (Intel)"}}) {
+        PackageSourceInfo info;
+        info.name = name;
+        info.path = path;
+        info.available = std::filesystem::exists(path);
+        info.note = note;
+        out.push_back(std::move(info));
+    }
+#else
+    for (const auto& [name, path, note] : std::vector<std::tuple<const char*, const char*, const char*>>{
+             {"apt", "/usr/bin/apt", "Debian/Ubuntu package manager"},
+             {"dnf", "/usr/bin/dnf", "Fedora/RHEL package manager"},
+             {"pacman", "/usr/bin/pacman", "Arch Linux package manager"},
+             {"flatpak", "/usr/bin/flatpak", "Sandboxed Linux desktop apps"}}) {
+        PackageSourceInfo info;
+        info.name = name;
+        info.path = path;
+        info.available = std::filesystem::exists(path);
+        info.note = note;
+        out.push_back(std::move(info));
+    }
+#endif
     {
         PackageSourceInfo g;
         g.name = "github";
         g.path = "https://api.github.com";
         g.available = true;
-        g.note = "Online fallback search via WinHTTP HTTP/2";
+        g.note = "Online fallback search via native HTTP/2";
         out.push_back(std::move(g));
     }
     return out;
