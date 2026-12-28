@@ -7,6 +7,7 @@
 #include "winget.hpp"
 
 #include <algorithm>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -127,25 +128,38 @@ int cmd_pm_search(int argc, char** argv) {
     const bool json = has_flag(argc, argv, "--json");
     const bool force_online = has_flag(argc, argv, "--online");
 
-    std::string err;
-    auto entries = winget_search(q, err);
-
-    if (!entries.empty() && !force_online) {
-        print_entries(entries, json, false);
-        return 0;
+    // Query installed package managers concurrently for lowest latency.
+    auto winget_fut = std::async(std::launch::async, [q]() {
+        std::string e;
+        return winget_search(q, e);
+    });
+    std::future<std::vector<SourceSearchHit>> scoop_fut;
+    if (scoop_available()) {
+        scoop_fut = std::async(std::launch::async, [q]() { return scoop_search(q); });
+    }
+    std::future<std::vector<SourceSearchHit>> choco_fut;
+    if (choco_available()) {
+        choco_fut = std::async(std::launch::async, [q]() { return choco_search(q); });
+    }
+    std::future<std::vector<SourceSearchHit>> gh_fut;
+    if (force_online) {
+        gh_fut = std::async(std::launch::async, [q]() { return github_search(q); });
     }
 
-    // Fallback: Scoop / Chocolatey / GitHub online search
+    auto entries = winget_fut.get();
     std::vector<SourceSearchHit> hits;
-    if (scoop_available()) {
-        auto sh = scoop_search(q);
+    if (scoop_fut.valid()) {
+        auto sh = scoop_fut.get();
         hits.insert(hits.end(), sh.begin(), sh.end());
     }
-    if (choco_available()) {
-        auto ch = choco_search(q);
+    if (choco_fut.valid()) {
+        auto ch = choco_fut.get();
         hits.insert(hits.end(), ch.begin(), ch.end());
     }
-    if (hits.empty() || force_online) {
+    if (gh_fut.valid()) {
+        auto gh = gh_fut.get();
+        hits.insert(hits.end(), gh.begin(), gh.end());
+    } else if (entries.empty() && hits.empty()) {
         auto gh = github_search(q);
         hits.insert(hits.end(), gh.begin(), gh.end());
     }
