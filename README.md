@@ -23,6 +23,59 @@ It uses **WinGet** as its primary package source on Windows, automatically detec
 
 ---
 
+## Install
+
+### One-Line Install (adds `igris` to `PATH` automatically)
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/KnightShadows/Igris/main/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/KnightShadows/Igris/main/install.sh | sh
+```
+
+After installation, run `igris doctor` or `igris --help` immediately.
+
+### Manual Download (Windows x64)
+
+Download `igris-windows-x64.zip` from [GitHub Releases](https://github.com/KnightShadows/Igris/releases), extract both `igris.exe` and `igris_safe.dll` into `%USERPROFILE%\.igris\bin\`, and add that folder to your User `PATH`.
+
+Or with PowerShell:
+```powershell
+Invoke-WebRequest -Uri "https://github.com/KnightShadows/Igris/releases/latest/download/igris-windows-x64.zip" -OutFile igris.zip
+Expand-Archive igris.zip -DestinationPath "$env:USERPROFILE\.igris\bin" -Force
+Remove-Item igris.zip
+```
+
+### Linux (x64)
+
+Download `igris-linux-x64.tar.gz` from [GitHub Releases](https://github.com/KnightShadows/Igris/releases):
+```bash
+curl -fsSL https://github.com/KnightShadows/Igris/releases/latest/download/igris-linux-x64.tar.gz -o igris.tar.gz
+mkdir -p "$HOME/.igris/bin"
+tar -xzf igris.tar.gz -C "$HOME/.igris/bin"
+rm igris.tar.gz
+export PATH="$HOME/.igris/bin:$PATH"
+```
+
+### macOS (Apple Silicon / arm64)
+
+Download `igris-macos-arm64.tar.gz` from [GitHub Releases](https://github.com/KnightShadows/Igris/releases):
+```bash
+curl -fsSL https://github.com/KnightShadows/Igris/releases/latest/download/igris-macos-arm64.tar.gz -o igris.tar.gz
+mkdir -p "$HOME/.igris/bin"
+tar -xzf igris.tar.gz -C "$HOME/.igris/bin"
+rm igris.tar.gz
+export PATH="$HOME/.igris/bin:$PATH"
+```
+
+> Keep `igris` and its companion Rust safety library (`igris_safe.dll` / `libigris_safe.so` / `libigris_safe.dylib`) in the same folder.
+
+---
+
 ## Quick Start
 
 ```powershell
@@ -115,7 +168,7 @@ igris hash path\to\file.exe
 
 ## Build From Source
 
-Prerequisites: **Beru**, **CMake 3.20+**, **C++20 compiler** (MinGW UCRT64 / GCC / Clang), **SQLite3**, **Rust (Cargo)** for `igris-safe`.
+### Windows (MSYS2 UCRT64 + Beru + Rust)
 
 ```powershell
 # 1. Build & test Rust memory-safety core
@@ -131,7 +184,30 @@ cmake --build build --target igris_tests -j 2
 beru test
 ```
 
-Copy `build\igris.exe` and `igris-safe\target\release\igris_safe.dll` to a folder on your `PATH` (e.g. `%USERPROFILE%\.igris\bin\`).
+### Linux (Ubuntu / Debian)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential cmake libspdlog-dev libsqlite3-dev libcurl4-openssl-dev
+
+cd igris-safe && cargo test && cargo build --release && cd ..
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+### macOS (Homebrew)
+
+```bash
+brew install cmake spdlog sqlite
+
+cd igris-safe && cargo test && cargo build --release && cd ..
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Copy the built `igris` binary and `igris_safe` shared library (`igris_safe.dll`, `libigris_safe.so`, or `libigris_safe.dylib`) into a folder on your `PATH` (e.g. `~/.igris/bin/`).
 
 ---
 
@@ -142,7 +218,7 @@ Copy `build\igris.exe` and `igris-safe\target\release\igris_safe.dll` to a folde
 | C++ build + unit tests (CI) | ✅ | ✅ | ✅ |
 | `igris-safe` Rust core | ✅ | ✅ (CI) | ✅ (CI) |
 | `igris sources` detection | WinGet / Scoop / Choco / GitHub | apt / dnf / pacman / flatpak / GitHub | Homebrew / GitHub |
-| WinHTTP HTTP/2 (`igris fetch`) | ✅ | Planned (`libcurl`) | Planned (`libcurl`) |
+| HTTP/2 engine (`igris fetch`) | ✅ (WinHTTP) | ✅ (`libcurl`) | ✅ (`libcurl`) |
 | Safe process runner (`CreateProcessA`) | ✅ | Planned (`fork`/`execvp`) | Planned (`fork`/`execvp`) |
 | Persistent PATH editing | ✅ (`HKCU\Environment`) | Inspection only | Inspection only |
 

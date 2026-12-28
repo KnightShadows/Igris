@@ -1,16 +1,18 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="KnightShadows/Igris-Browser"
+REPO="KnightShadows/Igris"
 INSTALL_DIR="${HOME}/.igris/bin"
 
 OS="$(uname -s)"
 case "$OS" in
   Linux)
     ASSET="igris-linux-x64.tar.gz"
+    SAFE_LIB="libigris_safe.so"
     ;;
   Darwin)
     ASSET="igris-macos-arm64.tar.gz"
+    SAFE_LIB="libigris_safe.dylib"
     ;;
   *)
     echo "Unsupported OS: $OS" >&2
@@ -22,7 +24,7 @@ URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "Installing Igris Browser for ${OS}..."
+echo "Installing IGRIS for ${OS}..."
 echo "Downloading ${URL} ..."
 
 mkdir -p "$INSTALL_DIR"
@@ -35,16 +37,25 @@ if [ ! -f "${TMP_DIR}/igris" ]; then
 fi
 
 install -m 0755 "${TMP_DIR}/igris" "${INSTALL_DIR}/igris"
+if [ -f "${TMP_DIR}/${SAFE_LIB}" ]; then
+  install -m 0644 "${TMP_DIR}/${SAFE_LIB}" "${INSTALL_DIR}/${SAFE_LIB}"
+fi
+
+EXPORT_LINE="export PATH=\"${INSTALL_DIR}:\$PATH\""
+for rc in "${HOME}/.bashrc" "${HOME}/.zshrc"; do
+  if [ -f "$rc" ] && ! grep -q ".igris/bin" "$rc"; then
+    printf '\n# IGRIS\n%s\n' "$EXPORT_LINE" >> "$rc"
+    echo "Added ${INSTALL_DIR} to ${rc}"
+  fi
+done
 
 echo ""
-echo "Igris Browser installed to ${INSTALL_DIR}/igris"
+echo "IGRIS installed to ${INSTALL_DIR}/igris"
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*)
-    echo "Run 'igris' to launch."
+    echo "Run 'igris doctor' or 'igris --help' right now."
     ;;
   *)
-    echo "Add it to your PATH with:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-    echo "Then run 'igris' to launch."
+    echo "Restart your shell (or run: ${EXPORT_LINE}), then run 'igris --help'."
     ;;
 esac
