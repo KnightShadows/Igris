@@ -1,4 +1,5 @@
 #include "browser_engine.hpp"
+#include "headless.hpp"
 #include "net.hpp"
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -197,6 +198,21 @@ NavigateResult BrowserEngine::navigate(const std::string& raw_url,
             }
         } else {
             res.page = parse_html(http.body, res.url, wrap_width);
+            if (looks_like_js_spa(http.body, res.page.lines.size())) {
+                const HeadlessResult hr = fetch_with_headless(res.url, 18000);
+                if (hr.ok && !hr.html.empty()) {
+                    ParsedPage js_page = parse_html(hr.html, res.url, wrap_width);
+                    if (js_page.lines.size() >= res.page.lines.size()) {
+                        res.page = std::move(js_page);
+                        res.bytes = hr.html.size();
+                        res.elapsed_ms += hr.elapsed_ms;
+                        if (auto log = engine_logger()) {
+                            log->info("JS SPA upgraded via headless engine {} ({:.1f} ms)",
+                                      hr.engine_path, hr.elapsed_ms);
+                        }
+                    }
+                }
+            }
         }
 
         if (!incognito) {

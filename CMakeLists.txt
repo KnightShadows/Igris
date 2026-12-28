@@ -50,6 +50,7 @@ add_library(scout_core STATIC
     src/display_list.cpp
     src/storage.cpp
     src/graphics.cpp
+    src/headless.cpp
 )
 target_include_directories(scout_core PUBLIC src)
 

@@ -1,5 +1,6 @@
 #include "ffi.hpp"
 #include "browser_engine.hpp"
+#include "headless.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -253,12 +254,14 @@ IGRIS_FFI_API const char* igris_engine_status(std::uint64_t handle) {
     if (!slot) return "engine offline";
     std::lock_guard<std::mutex> lock(slot->call_mu);
 
+    const std::string js_tag = scout::find_headless_browser().empty() ? "none" : "chromium";
     slot->last_output =
         "bookmarks=" + std::to_string(slot->engine.bookmarks().size()) +
         " history=" + std::to_string(slot->engine.history().size()) +
         " cookies=" + std::to_string(slot->engine.cookies().size()) +
         " cached_pages=" + std::to_string(slot->engine.cached_pages()) +
-        " ads_blocked=" + std::to_string(slot->engine.blocked_count());
+        " ads_blocked=" + std::to_string(slot->engine.blocked_count()) +
+        " js_engine=" + js_tag;
     return slot->last_output.c_str();
 }
 
