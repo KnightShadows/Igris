@@ -27,22 +27,42 @@ pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::default().style(Style::default().bg(BG_OBSIDIAN)), area);
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
+    let constraints = if app.show_bookmarks_bar {
+        vec![
             Constraint::Length(1), // Tab strip
             Constraint::Length(3), // Navigation / omnibox bar
+            Constraint::Length(1), // Firefox-style Bookmarks bar
             Constraint::Min(5),    // Main viewport
             Constraint::Length(1), // Bottom keybind bar
             Constraint::Length(1), // Status bar
-        ])
+        ]
+    } else {
+        vec![
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ]
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
         .split(area);
 
     render_tab_strip(f, app, chunks[0]);
     render_nav_bar(f, app, chunks[1]);
-    render_viewport(f, app, chunks[2]);
-    render_keybar(f, app, chunks[3]);
-    render_status_bar(f, app, chunks[4]);
+    if app.show_bookmarks_bar {
+        render_bookmarks_bar(f, app, chunks[2]);
+        render_viewport(f, app, chunks[3]);
+        render_keybar(f, app, chunks[4]);
+        render_status_bar(f, app, chunks[5]);
+    } else {
+        render_viewport(f, app, chunks[2]);
+        render_keybar(f, app, chunks[3]);
+        render_status_bar(f, app, chunks[4]);
+    }
 
     match app.mode {
         Mode::Bookmarks => render_modal(f, " Bookmarks (Enter: Open | Esc: Close) ", app, area),
@@ -195,13 +215,54 @@ fn render_nav_bar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(badge_widget, nav_chunks[2]);
 }
 
+fn render_bookmarks_bar(f: &mut Frame, app: &App, area: Rect) {
+    let pins = [
+        ("1", "Wikipedia"),
+        ("2", "Hacker News"),
+        ("3", "GitHub"),
+        ("4", "DuckDuckGo"),
+        ("5", "YouTube"),
+        ("6", "Example"),
+    ];
+    let mut spans = vec![Span::styled(
+        " ★ ",
+        Style::default().bg(BG_CHROME).fg(TEXT_AMBER),
+    )];
+    for (num, label) in pins {
+        spans.push(Span::styled(
+            format!("[{}] ", num),
+            Style::default()
+                .bg(BG_CHROME)
+                .fg(ACCENT_CRIMSON)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!("{}   ", label),
+            Style::default().bg(BG_CHROME).fg(TEXT_MUTED),
+        ));
+    }
+    if app.reader_mode {
+        spans.push(Span::styled(
+            " [READER] ",
+            Style::default()
+                .bg(BG_CODE)
+                .fg(TEXT_GREEN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_CHROME)),
+        area,
+    );
+}
+
 fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
     let tab = app.current();
     match &tab.content {
         TabContent::Home => render_home(f, app, area),
         TabContent::Search(results) => render_search(f, results, tab.selected, area),
         TabContent::Page(page) => {
-            render_page(f, page, tab.scroll, tab.active_link, &app.find_query, area)
+            render_page(f, page, tab.scroll, tab.active_link, &app.find_query, app.reader_mode, area)
         }
         TabContent::Error(err) => {
             let p = Paragraph::new(vec![
@@ -282,8 +343,12 @@ fn render_home(f: &mut Frame, app: &App, area: Rect) {
         )),
         Line::from(vec![
             Span::styled("   • ", Style::default().fg(ACCENT_CRIMSON)),
+            Span::styled("1-6 ", Style::default().fg(TEXT_AMBER).add_modifier(Modifier::BOLD)),
+            Span::styled("Speed Dial bookmarks  │  ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("r ", Style::default().fg(TEXT_GREEN).add_modifier(Modifier::BOLD)),
+            Span::styled("Reader Mode  │  ", Style::default().fg(TEXT_MUTED)),
             Span::styled("n / p / l ", Style::default().fg(TEXT_CYAN)),
-            Span::styled("follow & browse hyperlinks on any webpage", Style::default().fg(TEXT_MUTED)),
+            Span::styled("links", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(vec![
             Span::styled("   • ", Style::default().fg(ACCENT_CRIMSON)),
@@ -400,6 +465,7 @@ fn render_page(
     scroll: usize,
     active_link: Option<usize>,
     find_query: &str,
+    reader_mode: bool,
     area: Rect,
 ) {
     let kb = page.bytes as f64 / 1024.0;
@@ -448,8 +514,16 @@ fn render_page(
     ]));
 
     let fq = find_query.to_lowercase();
+    let pad = if reader_mode {
+        "      "
+    } else {
+        "  "
+    };
     let max_lines = area.height.saturating_sub(3) as usize;
     for pl in page.lines.iter().skip(scroll).take(max_lines.max(1)) {
+        if reader_mode && matches!(pl.kind, LineKind::Image | LineKind::TableRow) {
+            continue;
+        }
         let hit = !fq.is_empty() && pl.text.to_lowercase().contains(&fq);
         let is_active_link = active_marker
             .as_ref()
@@ -458,7 +532,7 @@ fn render_page(
 
         let line = if hit {
             Line::from(Span::styled(
-                format!("  {}", pl.text),
+                format!("{}{}", pad, pl.text),
                 Style::default()
                     .bg(Color::Rgb(85, 35, 35))
                     .fg(Color::White)
@@ -475,7 +549,7 @@ fn render_page(
         } else {
             match pl.kind {
                 LineKind::Heading => Line::from(vec![
-                    Span::styled("  ▎ ", Style::default().fg(ACCENT_CRIMSON)),
+                    Span::styled(format!("{}▎ ", pad), Style::default().fg(ACCENT_CRIMSON)),
                     Span::styled(
                         pl.text.clone(),
                         Style::default()
@@ -484,13 +558,13 @@ fn render_page(
                     ),
                 ]),
                 LineKind::SubHeading => Line::from(Span::styled(
-                    format!("  {}", pl.text),
+                    format!("{}{}", pad, pl.text),
                     Style::default()
                         .fg(TEXT_CYAN)
                         .add_modifier(Modifier::BOLD),
                 )),
                 LineKind::Quote => Line::from(vec![
-                    Span::styled("  │ ", Style::default().fg(ACCENT_RED)),
+                    Span::styled(format!("{}│ ", pad), Style::default().fg(ACCENT_RED)),
                     Span::styled(
                         pl.text.clone(),
                         Style::default()
@@ -499,27 +573,27 @@ fn render_page(
                     ),
                 ]),
                 LineKind::Code => Line::from(Span::styled(
-                    format!("    {} ", pl.text),
+                    format!("{}  {} ", pad, pl.text),
                     Style::default().bg(BG_CODE).fg(TEXT_GREEN),
                 )),
                 LineKind::ListItem => Line::from(Span::styled(
-                    format!("  {}", pl.text),
+                    format!("{}{}", pad, pl.text),
                     Style::default().fg(TEXT_PRIMARY),
                 )),
                 LineKind::TableRow => Line::from(Span::styled(
-                    format!("  {}", pl.text),
+                    format!("{}{}", pad, pl.text),
                     Style::default().fg(Color::Rgb(165, 210, 235)),
                 )),
                 LineKind::Image => Line::from(Span::styled(
-                    format!("  {}", pl.text),
+                    format!("{}{}", pad, pl.text),
                     Style::default().fg(TEXT_AMBER),
                 )),
                 LineKind::Rule => Line::from(Span::styled(
-                    "  ".to_string() + &"─".repeat(area.width.saturating_sub(4).min(76) as usize),
+                    pad.to_string() + &"─".repeat(area.width.saturating_sub(4).min(76) as usize),
                     Style::default().fg(BORDER_DIM),
                 )),
                 _ => Line::from(Span::styled(
-                    format!("  {}", pl.text),
+                    format!("{}{}", pad, pl.text),
                     Style::default().fg(TEXT_PRIMARY),
                 )),
             }

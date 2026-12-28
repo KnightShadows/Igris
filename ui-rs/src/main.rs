@@ -396,6 +396,28 @@ fn main() -> io::Result<()> {
                     Mode::Normal => match key.code {
                         KeyCode::Char('q') => app.should_quit = true,
                         KeyCode::Char('?') => app.mode = Mode::Help,
+                        KeyCode::Char('B') => {
+                            app.show_bookmarks_bar = !app.show_bookmarks_bar;
+                            app.status = if app.show_bookmarks_bar {
+                                "Bookmarks bar shown".to_string()
+                            } else {
+                                "Bookmarks bar hidden".to_string()
+                            };
+                        }
+                        KeyCode::Char('r') => {
+                            app.reader_mode = !app.reader_mode;
+                            app.status = if app.reader_mode {
+                                "Reader Mode ON (distraction-free view)".to_string()
+                            } else {
+                                "Reader Mode OFF".to_string()
+                            };
+                        }
+                        KeyCode::Char('1') => app.navigate_or_search(&mut engine, "https://en.wikipedia.org/wiki/Main_Page", true, false),
+                        KeyCode::Char('2') => app.navigate_or_search(&mut engine, "https://news.ycombinator.com", true, false),
+                        KeyCode::Char('3') => app.navigate_or_search(&mut engine, "https://github.com/explore", true, false),
+                        KeyCode::Char('4') => app.navigate_or_search(&mut engine, "https://html.duckduckgo.com/html/", true, false),
+                        KeyCode::Char('5') => app.navigate_or_search(&mut engine, "https://www.youtube.com/results?search_query=trending", true, false),
+                        KeyCode::Char('6') => app.navigate_or_search(&mut engine, "https://example.com", true, false),
                         KeyCode::Char('n') => app.cycle_link(true),
                         KeyCode::Char('p') => app.cycle_link(false),
                         KeyCode::Char('l') => app.open_modal(&mut engine, Mode::Links),
