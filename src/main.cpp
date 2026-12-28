@@ -46,6 +46,8 @@ void print_usage() {
               << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
               << "  igris git <args...>                    Run Git commands (auto-checks if Git is installed)\n"
               << "  igris js|npm|py|pip|uv|cpp|beru|rs|cargo <args...>  Fastest ecosystem runner (bun/uv/beru/cargo)\n"
+              << "  igris new <cpp|rs|py|js> <name>        Scaffold a new project via beru/cargo/uv/bun\n"
+              << "  igris completions <pwsh|bash|zsh|fish> Print shell tab-completion script\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
@@ -265,6 +267,69 @@ int main(int argc, char** argv) {
         if (cmd == "js" || cmd == "npm" || cmd == "py" || cmd == "pip" ||
             cmd == "uv" || cmd == "cpp" || cmd == "beru" || cmd == "rs" || cmd == "cargo") {
             return igris::pm::cmd_toolchain(cmd.c_str(), argc, argv);
+        }
+        if (cmd == "new") {
+            if (argc < 4) {
+                std::cerr << "Usage: igris new <cpp|rs|py|js> <project-name>\n";
+                return 1;
+            }
+            const std::string lang = argv[2];
+            const std::string name = argv[3];
+            if (lang == "cpp" || lang == "beru") {
+                const auto pr = igris::pm::run_process("beru", {"init", name}, 60000);
+                if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+                if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+                return pr.exit_code;
+            }
+            if (lang == "rs" || lang == "rust" || lang == "cargo") {
+                const auto pr = igris::pm::run_process("cargo", {"new", name}, 60000);
+                if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+                if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+                return pr.exit_code;
+            }
+            if (lang == "py" || lang == "python" || lang == "uv") {
+                const auto pr = igris::pm::run_process("uv", {"init", name}, 60000);
+                if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+                if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+                return pr.exit_code;
+            }
+            if (lang == "js" || lang == "ts" || lang == "bun") {
+                const auto pr = igris::pm::run_process("bun", {"init", "-y", name}, 60000);
+                if (!pr.stdout_text.empty()) std::cout << pr.stdout_text;
+                if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
+                return pr.exit_code;
+            }
+            std::cerr << "Unknown template '" << lang << "'. Choose: cpp, rs, py, js\n";
+            return 1;
+        }
+        if (cmd == "completions") {
+            const std::string sh = (argc >= 3) ? argv[2] : "pwsh";
+            if (sh == "pwsh" || sh == "powershell") {
+                std::cout << "Register-ArgumentCompleter -Native -CommandName igris -ScriptBlock {\n"
+                          << "    param($wordToComplete, $commandAst, $cursorPosition)\n"
+                          << "    $cmds = 'search','install','install-file','uninstall','upgrade','list','info','outdated','sources','deps','env','profile','sys','db','fetch','hash','git','js','npm','py','pip','uv','cpp','beru','rs','cargo','new','completions','history','doctor','help','version'\n"
+                          << "    $cmds | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {\n"
+                          << "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n"
+                          << "    }\n"
+                          << "}\n";
+                return 0;
+            }
+            if (sh == "bash" || sh == "zsh") {
+                std::cout << "_igris_completions() {\n"
+                          << "    local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+                          << "    local cmds=\"search install install-file uninstall upgrade list info outdated sources deps env profile sys db fetch hash git js npm py pip uv cpp beru rs cargo new completions history doctor help version\"\n"
+                          << "    COMPREPLY=( $(compgen -W \"$cmds\" -- \"$cur\") )\n"
+                          << "}\n"
+                          << "complete -F _igris_completions igris\n";
+                return 0;
+            }
+            if (sh == "fish") {
+                std::cout << "set -l igris_cmds search install install-file uninstall upgrade list info outdated sources deps env profile sys db fetch hash git js npm py pip uv cpp beru rs cargo new completions history doctor help version\n"
+                          << "complete -c igris -f -a \"$igris_cmds\"\n";
+                return 0;
+            }
+            std::cerr << "Usage: igris completions <pwsh|bash|zsh|fish>\n";
+            return 1;
         }
         if (cmd == "hash") {
             if (argc < 3) {

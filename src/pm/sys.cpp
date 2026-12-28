@@ -211,8 +211,47 @@ int cmd_sys(int argc, char** argv) {
         std::cout << strip_ansi(pr.stdout_text);
         return pr.exit_code;
     }
+    if (sub == "startup") {
+#ifdef _WIN32
+        auto dump_run_key = [](HKEY root, const char* label, const char* subkey) {
+            std::cout << label << ":\n";
+            HKEY hk = nullptr;
+            if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &hk) != ERROR_SUCCESS) {
+                std::cout << "  (unavailable)\n";
+                return;
+            }
+            DWORD idx = 0;
+            char name[256]{};
+            BYTE data[1024]{};
+            int count = 0;
+            while (true) {
+                DWORD name_len = sizeof(name);
+                DWORD data_len = sizeof(data);
+                DWORD type = 0;
+                const LONG rc = RegEnumValueA(hk, idx++, name, &name_len, nullptr, &type, data, &data_len);
+                if (rc != ERROR_SUCCESS) break;
+                if (type == REG_SZ || type == REG_EXPAND_SZ) {
+                    std::cout << "  " << std::setw(26) << std::left << name
+                              << reinterpret_cast<const char*>(data) << "\n";
+                    ++count;
+                }
+            }
+            if (count == 0) std::cout << "  (none)\n";
+            RegCloseKey(hk);
+        };
+        dump_run_key(HKEY_CURRENT_USER, "User Startup (HKCU)",
+                     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run");
+        std::cout << "\n";
+        dump_run_key(HKEY_LOCAL_MACHINE, "System Startup (HKLM)",
+                     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run");
+        return 0;
+#else
+        std::cerr << "Error: sys startup is Windows-only.\n";
+        return 1;
+#endif
+    }
 
-    std::cerr << "Usage: igris sys <info|disk|ports [filter]|ps [filter]|kill <pid|name>|services [filter]|ip|clean [--dry-run]>\n";
+    std::cerr << "Usage: igris sys <info|disk|ports [filter]|ps [filter]|kill <pid|name>|services [filter]|startup|ip|clean [--dry-run]>\n";
     return 1;
 }
 
