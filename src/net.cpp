@@ -258,6 +258,11 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     if (!opts.content_type.empty()) {
         hdrs += L"Content-Type: " + utf8_to_wide(opts.content_type) + L"\r\n";
     }
+    for (const auto& h : opts.extra_headers) {
+        if (!h.empty()) {
+            hdrs += utf8_to_wide(h) + L"\r\n";
+        }
+    }
 
     LPVOID body_ptr = opts.post_body.empty() ? WINHTTP_NO_REQUEST_DATA
                                              : const_cast<char*>(opts.post_body.data());
@@ -285,6 +290,19 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
     resp.status_code = static_cast<int>(status);
+
+    // Raw response headers (for CLI -i / -I)
+    DWORD rh_sz = 0;
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                        nullptr, &rh_sz, WINHTTP_NO_HEADER_INDEX);
+    if (rh_sz > 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        std::wstring wrh(rh_sz / sizeof(wchar_t), L'\0');
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                                wrh.data(), &rh_sz, WINHTTP_NO_HEADER_INDEX)) {
+            if (!wrh.empty() && wrh.back() == L'\0') wrh.pop_back();
+            resp.raw_headers = wide_to_utf8(wrh);
+        }
+    }
 
     // Content-Type
     DWORD ct_sz = 0;
@@ -327,10 +345,10 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
         }
     }
 
-    constexpr std::size_t kMaxBody = 4 * 1024 * 1024;
-    resp.body.reserve(64 * 1024);
+    const std::size_t max_body = opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024);
+    resp.body.reserve(std::min<std::size_t>(max_body, 64 * 1024));
     std::vector<char> chunk(64 * 1024);
-    while (resp.body.size() < kMaxBody) {
+    while (resp.body.size() < max_body) {
         DWORD downloaded = 0;
         if (!WinHttpReadData(req, chunk.data(), static_cast<DWORD>(chunk.size()), &downloaded) || downloaded == 0) {
             break;

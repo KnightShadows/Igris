@@ -10,6 +10,7 @@ struct HttpResponse {
     int status_code = 0;
     std::string final_url;
     std::string content_type;
+    std::string raw_headers;
     std::string body;
     std::vector<std::string> set_cookies;
     double elapsed_ms = 0.0;
@@ -25,6 +26,8 @@ struct HttpRequestOptions {
     std::string content_type;
     std::string method = "GET";
     std::string post_body;
+    std::vector<std::string> extra_headers;
+    std::size_t max_body_bytes = 4 * 1024 * 1024;
     bool apply_adblock = true;
 };
 

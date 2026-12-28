@@ -73,7 +73,9 @@ void print_usage() {
               << "Usage:\n"
               << "  igris                              Launch Igris Browser TUI inside your terminal\n"
               << "  igris tui [dir] [options]          Launch the fast terminal TUI browser\n"
+              << "  igris fetch <url> [options]        Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
               << "  igris mcp                          Start the MCP JSON-RPC 2.0 stdio server\n"
+              << "  igris view <url>                   Render visual snapshot inside terminal\n"
               << "  igris play <url|file> [options]    Play video inside terminal (--graphics auto|sixel|kitty|halfblock)\n"
               << "  igris caps                         Show detected terminal graphics protocol\n"
               << "  igris setup                        Check & configure media/graphics prerequisites\n"
@@ -591,6 +593,139 @@ int main(int argc, char** argv) {
         }
         if (cmd == "mcp") {
             return scout::run_mcp_server();
+        }
+        if (cmd == "fetch") {
+            if (argc < 3) {
+                std::cerr << "Usage: igris fetch <url> [-X VERB] [-H \"K: V\"] [-d body|@file] [-o file] [-i] [-I] [-f] [-s] [-t sec] [--js] [--no-adblock]\n";
+                return 1;
+            }
+            std::string url;
+            std::string output_path;
+            scout::HttpRequestOptions opts;
+            opts.timeout_ms = 30000;
+            opts.max_body_bytes = 256 * 1024 * 1024; // 256 MB binary-safe downloads
+            opts.apply_adblock = true;
+            bool include_headers = false;
+            bool head_only = false;
+            bool fail_http = false;
+            bool silent = false;
+            bool render_js = false;
+
+            for (int i = 2; i < argc; ++i) {
+                const std::string a = argv[i];
+                if ((a == "-X" || a == "--method") && i + 1 < argc) {
+                    opts.method = argv[++i];
+                } else if ((a == "-H" || a == "--header") && i + 1 < argc) {
+                    opts.extra_headers.emplace_back(argv[++i]);
+                } else if ((a == "-d" || a == "--data") && i + 1 < argc) {
+                    std::string body = argv[++i];
+                    if (!body.empty() && body.front() == '@') {
+                        std::ifstream fin(body.substr(1), std::ios::binary);
+                        if (!fin) {
+                            std::cerr << "Error: cannot read data file: " << body.substr(1) << "\n";
+                            return 1;
+                        }
+                        opts.post_body.assign((std::istreambuf_iterator<char>(fin)),
+                                              std::istreambuf_iterator<char>());
+                    } else {
+                        opts.post_body = std::move(body);
+                    }
+                    if (opts.method == "GET") opts.method = "POST";
+                    if (opts.content_type.empty() && !opts.post_body.empty()) {
+                        const char fc = opts.post_body.front();
+                        opts.content_type = (fc == '{' || fc == '[')
+                            ? "application/json"
+                            : "application/x-www-form-urlencoded";
+                    }
+                } else if ((a == "-o" || a == "--output") && i + 1 < argc) {
+                    output_path = argv[++i];
+                } else if (a == "-i" || a == "--include") {
+                    include_headers = true;
+                } else if (a == "-I" || a == "--head") {
+                    head_only = true;
+                    opts.method = "HEAD";
+                } else if (a == "-f" || a == "--fail") {
+                    fail_http = true;
+                } else if (a == "-s" || a == "--silent") {
+                    silent = true;
+                } else if ((a == "-t" || a == "--timeout") && i + 1 < argc) {
+                    const int sec = std::max(1, std::stoi(argv[++i]));
+                    opts.timeout_ms = sec * 1000;
+                } else if (a == "--no-adblock") {
+                    opts.apply_adblock = false;
+                } else if (a == "--js") {
+                    render_js = true;
+                } else if (url.empty() && !a.empty() && a.front() != '-') {
+                    url = a;
+                } else {
+                    std::cerr << "Unknown option: " << a << "\n";
+                    return 1;
+                }
+            }
+            if (url.empty()) {
+                std::cerr << "Error: missing URL.\n";
+                return 1;
+            }
+            url = scout::normalize_url(url);
+
+            std::string body_out;
+            int status_code = 200;
+            double elapsed_ms = 0.0;
+            std::string raw_headers;
+
+            if (render_js) {
+                const auto hr = scout::fetch_with_headless(url, opts.timeout_ms);
+                if (!hr.ok) {
+                    std::cerr << "Error: " << hr.error << "\n";
+                    return 1;
+                }
+                body_out = hr.html;
+                elapsed_ms = hr.elapsed_ms;
+            } else {
+                const auto resp = scout::http_request(url, opts);
+                if (!resp.error.empty()) {
+                    std::cerr << "Error: " << resp.error << "\n";
+                    return 1;
+                }
+                status_code = resp.status_code;
+                elapsed_ms = resp.elapsed_ms;
+                raw_headers = resp.raw_headers;
+                body_out = resp.body;
+            }
+
+            if (!output_path.empty()) {
+                const auto parent = std::filesystem::path(output_path).parent_path();
+                if (!parent.empty()) std::filesystem::create_directories(parent);
+                std::ofstream fout(output_path, std::ios::binary | std::ios::trunc);
+                if (!fout) {
+                    std::cerr << "Error: failed to open output file: " << output_path << "\n";
+                    return 1;
+                }
+                fout.write(body_out.data(), static_cast<std::streamsize>(body_out.size()));
+                fout.close();
+                if (!silent) {
+                    std::cerr << "HTTP " << status_code << " | "
+                              << std::fixed << std::setprecision(1) << (static_cast<double>(body_out.size()) / 1024.0) << " KB | "
+                              << elapsed_ms << " ms -> " << output_path << "\n";
+                }
+            } else {
+                if (include_headers || head_only) {
+                    std::cout << raw_headers;
+                    if (!raw_headers.empty() && raw_headers.back() != '\n') std::cout << "\n";
+                }
+                if (!head_only) {
+                    std::cout.write(body_out.data(), static_cast<std::streamsize>(body_out.size()));
+                }
+                std::cout << std::flush;
+                if (!silent && !head_only) {
+                    std::cerr << "\n[igris fetch] HTTP " << status_code << " | "
+                              << std::fixed << std::setprecision(1) << (static_cast<double>(body_out.size()) / 1024.0) << " KB | "
+                              << elapsed_ms << " ms\n";
+                }
+            }
+
+            if (fail_http && status_code >= 400) return 22;
+            return 0;
         }
         if (cmd == "setup") {
             std::cout << "\n=== Igris Browser Setup ===\n\n";
