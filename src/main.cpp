@@ -35,6 +35,7 @@ void print_usage() {
               << "  igris list [--igris-only] [--json]     List installed packages\n"
               << "  igris info <pkg|id>                    Show package metadata\n"
               << "  igris outdated [--json]                List available upgrades\n"
+              << "  igris sync                             Sync IGRIS DB with installed WinGet packages\n"
               << "  igris deps check                       List shared runtimes & reference counts\n"
               << "  igris deps tree <pkg>                  Show dependency tree for a package\n"
               << "  igris deps why <dep>                   Show why a dependency is installed\n"
@@ -225,9 +226,13 @@ int cmd_fetch(int argc, char** argv) {
         fout.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
         fout.close();
         if (!silent) {
-            std::cerr << "HTTP " << resp.status_code << " | "
-                      << std::fixed << std::setprecision(1) << (static_cast<double>(resp.body.size()) / 1024.0) << " KB | "
-                      << resp.elapsed_ms << " ms -> " << output_path << "\n";
+            const double kb = static_cast<double>(resp.body.size()) / 1024.0;
+            const double secs = std::max(0.001, resp.elapsed_ms / 1000.0);
+            const double kbps = kb / secs;
+            std::cerr << "[####################] 100%  "
+                      << std::fixed << std::setprecision(1) << kb << " KB ("
+                      << kbps << " KB/s, " << resp.elapsed_ms << " ms) -> "
+                      << output_path << "\n";
         }
     } else {
         if (include_headers || head_only) {
@@ -276,6 +281,7 @@ int main(int argc, char** argv) {
         if (cmd == "list") return igris::pm::cmd_list(argc, argv);
         if (cmd == "info") return igris::pm::cmd_info(argc, argv);
         if (cmd == "outdated") return igris::pm::cmd_outdated(argc, argv);
+        if (cmd == "sync") return igris::pm::cmd_sync(argc, argv);
         if (cmd == "history") return igris::pm::cmd_history(argc, argv);
         if (cmd == "doctor") return igris::pm::cmd_doctor(argc, argv);
         if (cmd == "env") return igris::pm::cmd_env(argc, argv);

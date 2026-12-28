@@ -166,7 +166,22 @@ int cmd_sys(int argc, char** argv) {
     if (sub == "info") return sys_info();
     if (sub == "disk") return sys_disk();
     if (sub == "clean") {
-        const bool dry_run = (arg == "--dry-run");
+        bool dry_run = false;
+        bool yes = false;
+        for (int i = 3; i < argc; ++i) {
+            const std::string f = argv[i];
+            if (f == "--dry-run") dry_run = true;
+            else if (f == "-y" || f == "--yes") yes = true;
+        }
+        if (!dry_run && !yes) {
+            std::cout << "Clean stale files in %TEMP%? [y/N]: " << std::flush;
+            std::string ans;
+            std::getline(std::cin, ans);
+            if (ans.empty() || (ans[0] != 'y' && ans[0] != 'Y')) {
+                std::cout << "Cancelled.\n";
+                return 0;
+            }
+        }
         return sys_clean(dry_run);
     }
     if (sub == "ports") {

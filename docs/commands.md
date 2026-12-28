@@ -29,11 +29,14 @@ Complete CLI reference for **IGRIS v0.2.0** — Intelligent Windows Package, Dep
 | `igris list [--igris-only] [--json]` | List installed packages |
 | `igris info <pkg\|id>` | Show detailed WinGet package metadata |
 | `igris outdated [--json]` | Show available upgrades |
+| `igris sync` | Sync `igris_pm.db` with actually installed WinGet packages & runtimes |
 | `igris sources` | Show all detected package managers (`winget`, `scoop`, `choco`, `brew`, `apt`, `dnf`, `pacman`, `flatpak`, `github`) |
 
 ### `install` / `install-file` Flags
+- `--id <pkg_id>` / `-e` — install an exact WinGet package ID
 - `--version <ver>` — pin a specific WinGet version
 - `--sha256 <hex>` — verify file SHA-256 via `igris_safe.dll` (aborts on mismatch)
+- `--require-signed` — block unsigned/invalid `.exe`/`.msi` installers (Authenticode check)
 - `--name <name>` — custom package name in `igris_pm.db`
 - `--dir <dest>` — extraction directory for `.zip` portable apps
 - `--allow-script` — required to execute `.ps1` scripts
@@ -59,7 +62,7 @@ Complete CLI reference for **IGRIS v0.2.0** — Intelligent Windows Package, Dep
 |---|---|
 | `igris env path` | List User PATH and System PATH entries with `[OK]`, `[BROKEN]`, and `[DUP]` status |
 | `igris env doctor` | Full PATH audit with summary counts |
-| `igris env clean [--dry-run]` | Backup User PATH to `~/.igris/path_backup.txt` and remove broken/duplicate entries |
+| `igris env clean [--dry-run] [-y]` | Backup User PATH to `~/.igris/path_backup.txt` and remove broken/duplicate entries |
 | `igris env get <NAME>` | Print an environment variable value |
 | `igris env add-path <dir> [--dry-run]` | Safely append an existing directory to User PATH (`HKCU\Environment`) |
 
@@ -91,8 +94,10 @@ Complete CLI reference for **IGRIS v0.2.0** — Intelligent Windows Package, Dep
 | `igris sys ps [filter]` | List running processes (optionally filtered by name) |
 | `igris sys kill <pid\|image.exe>` | Force-terminate a process by PID or name |
 | `igris sys services [filter]` | List Windows services (optionally filtered) |
+| `igris sys startup` | List User (`HKCU`) and System (`HKLM`) startup programs |
+| `igris sys fw [filter]` | List Windows Firewall rules (optionally filtered) |
 | `igris sys ip` | Show network adapter IP configuration |
-| `igris sys clean [--dry-run]` | Preview or clean stale files inside `%TEMP%` (skips locked/in-use files) |
+| `igris sys clean [--dry-run] [-y]` | Preview or clean stale files inside `%TEMP%` (skips locked/in-use files) |
 
 ---
 
@@ -126,3 +131,8 @@ Powered by IGRIS's own persistent HTTP/2 engine (**WinHTTP** on Windows, **`libc
 | `igris py\|pip\|uv <args...>` | Run Python tooling with auto-selected fastest binary: `uv` → `pip` |
 | `igris cpp\|beru <args...>` | Run C++ tooling via `beru` |
 | `igris rs\|cargo <args...>` | Run Rust tooling via `cargo` |
+| `igris new <cpp\|rs\|py\|js> <name>` | Scaffold a new project via `beru init`, `cargo new`, `uv init`, or `bun init -y` |
+| `igris completions <pwsh\|bash\|zsh\|fish>` | Print shell tab-completion script |
+| `igris web <query>` | Quick DuckDuckGo Instant Answer lookup over native HTTP/2 |
+| `igris self-update` | Download & apply latest `KnightShadows/Igris` release |
+| `igris fetch --urls file.txt` | Parallel batch downloads via `std::async` + HTTP/2 |

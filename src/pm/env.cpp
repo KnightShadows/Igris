@@ -210,8 +210,11 @@ int cmd_env(int argc, char** argv) {
         return 1;
 #else
         bool dry_run = false;
+        bool yes = false;
         for (int i = 3; i < argc; ++i) {
-            if (std::string(argv[i]) == "--dry-run") dry_run = true;
+            const std::string f = argv[i];
+            if (f == "--dry-run") dry_run = true;
+            else if (f == "-y" || f == "--yes") yes = true;
         }
         const std::string current = read_reg_env(HKEY_CURRENT_USER, "Environment", "Path");
         const auto entries = inspect_path_string(current);
@@ -234,6 +237,15 @@ int cmd_env(int argc, char** argv) {
         if (dry_run) {
             std::cout << "\n[DRY-RUN] Would remove " << removed << " broken/duplicate User PATH entries.\n";
             return 0;
+        }
+        if (!yes) {
+            std::cout << "\nRemove " << removed << " entries from User PATH? (backup will be saved) [y/N]: " << std::flush;
+            std::string ans;
+            std::getline(std::cin, ans);
+            if (ans.empty() || (ans[0] != 'y' && ans[0] != 'Y')) {
+                std::cout << "Cancelled.\n";
+                return 0;
+            }
         }
         if (const char* up = std::getenv("USERPROFILE")) {
             const auto bk_dir = std::filesystem::path(up) / ".igris";

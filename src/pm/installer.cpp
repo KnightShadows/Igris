@@ -80,12 +80,14 @@ int cmd_install_file(int argc, char** argv) {
     }
 
     InstallFileOptions opt;
+    bool require_signed = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--sha256" && i + 1 < argc) opt.expected_sha256 = argv[++i];
         else if (a == "--name" && i + 1 < argc) opt.name = argv[++i];
         else if (a == "--dir" && i + 1 < argc) opt.dest_dir = argv[++i];
         else if (a == "--allow-script") opt.allow_script = true;
+        else if (a == "--require-signed") require_signed = true;
         else if (opt.source.empty() && !a.empty() && a.front() != '-') opt.source = a;
         else {
             std::cerr << "Unknown option: " << a << "\n";
@@ -134,6 +136,32 @@ int cmd_install_file(int argc, char** argv) {
         std::cerr << "  [FAIL] Could not verify SHA-256 (igris_safe.dll unavailable).\n";
         return 2;
     }
+
+#ifdef _WIN32
+    // Authenticode digital signature check for executable installers (.exe / .msi)
+    if (kind == "exe" || kind == "msi") {
+        const auto sig = run_process(
+            "powershell",
+            {"-NoProfile", "-Command",
+             "$s = Get-AuthenticodeSignature -LiteralPath '" + local_path + "'; "
+             "Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)"},
+            15000);
+        if (sig.launched && sig.exit_code == 0) {
+            std::string line = strip_ansi(sig.stdout_text);
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            const bool is_valid = (line.rfind("Valid|", 0) == 0);
+            if (is_valid) {
+                std::cout << "  [OK] Authenticode signature: " << line << "\n";
+            } else {
+                std::cout << "  [WARN] Authenticode signature: " << (line.empty() ? "Unknown" : line) << "\n";
+                if (require_signed) {
+                    std::cerr << "  [BLOCKED] --require-signed rejected unsigned/invalid installer.\n";
+                    return 5;
+                }
+            }
+        }
+    }
+#endif
 
     const std::string pkg_name = opt.name.empty()
         ? igris::safe::sanitize_filename(std::filesystem::path(local_path).stem().string())

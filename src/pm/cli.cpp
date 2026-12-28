@@ -593,4 +593,31 @@ int cmd_deps(int argc, char** argv) {
     return 1;
 }
 
+int cmd_sync(int argc, char** argv) {
+    (void)argc; (void)argv;
+    PackageDB db;
+    std::cout << "Syncing IGRIS database with installed WinGet packages...\n";
+    std::string err;
+    const auto installed = winget_list(err);
+    if (installed.empty() && !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+
+    int updated = 0;
+    for (const auto& e : installed) {
+        PackageRecord rec;
+        rec.name = e.name;
+        rec.winget_id = e.id;
+        rec.installed_version = e.version;
+        rec.source = e.source.empty() ? "winget" : e.source;
+        rec.install_method = rec.source;
+        rec.status = "installed";
+        if (db.upsert_package(rec) > 0) ++updated;
+    }
+    const int rts = sync_detected_runtimes(db);
+    std::cout << "  [OK] Synced " << updated << " package(s) and " << rts << " runtime(s) -> " << db.path() << "\n";
+    return 0;
+}
+
 } // namespace igris::pm

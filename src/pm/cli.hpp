@@ -16,5 +16,6 @@ int cmd_outdated(int argc, char** argv);
 int cmd_history(int argc, char** argv);
 int cmd_doctor(int argc, char** argv);
 int cmd_deps(int argc, char** argv);
+int cmd_sync(int argc, char** argv);
 
 } // namespace igris::pm
