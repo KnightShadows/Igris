@@ -116,9 +116,14 @@ igris git clone https://github.com/KnightShadows/Igris.git
 
 # Environment & PATH management
 igris env doctor
+igris env clean --dry-run
 igris env path
 igris env get PATH
 igris env add-path C:\MyTools\bin --dry-run
+
+# Database backup & restore
+igris db backup
+igris db restore path\to\igris_pm.backup.db
 
 # Reproducible profiles
 igris profile create developer "Dev environment"
@@ -222,11 +227,11 @@ Copy the built `igris` binary and `igris_safe` shared library (`igris_safe.dll`,
 | Feature | Windows | Linux | macOS |
 |---|---|---|---|
 | C++ build + unit tests (CI) | ✅ | ✅ | ✅ |
-| `igris-safe` Rust core | ✅ | ✅ (CI) | ✅ (CI) |
+| `igris-safe` Rust core | ✅ | ✅ (`dlopen`) | ✅ (`dlopen`) |
 | `igris sources` detection | WinGet / Scoop / Choco / GitHub | apt / dnf / pacman / flatpak / GitHub | Homebrew / GitHub |
 | HTTP/2 engine (`igris fetch`) | ✅ (WinHTTP) | ✅ (`libcurl`) | ✅ (`libcurl`) |
-| Safe process runner (`CreateProcessA`) | ✅ | Planned (`fork`/`execvp`) | Planned (`fork`/`execvp`) |
-| Persistent PATH editing | ✅ (`HKCU\Environment`) | Inspection only | Inspection only |
+| Safe process runner | ✅ (`CreateProcessA`) | ✅ (`fork`/`execvp`) | ✅ (`fork`/`execvp`) |
+| Persistent PATH editing & cleanup | ✅ (`HKCU\Environment`) | Inspection only | Inspection only |
 
 ---
 

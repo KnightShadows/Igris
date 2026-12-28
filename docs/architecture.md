@@ -1,38 +1,36 @@
-# Igris Browser Architecture
+# IGRIS Architecture
 
-## Pipeline
+**IGRIS v0.2.0** is a modular, CLI-only package, dependency, and system manager written in **C++20 (Beru + CMake)** with a **pure-`std` Rust memory-safety core (`igris-safe`)**.
 
-Every web page flows through strict, testable, UI-independent stages:
+## High-Level Layout
 
 ```text
-URL
- -> HTTP Request (networking: WinHTTP / libcurl)
- -> HTTP Response (TLS, redirects, cookies, decompression, ad-block shield)
- -> HTML Parser -> DOM Tree (src/dom.hpp, src/dom.cpp)
- -> CSS Parser -> Stylesheet & Cascade (src/css.hpp, src/css.cpp)
- -> Layout Engine -> LayoutBox Tree with (x, y, w, h) & hit_test (src/layout.hpp, src/layout.cpp)
- -> Display List -> TextRun, Rule, Link, Image (src/display_list.hpp, src/display_list.cpp)
- -> Terminal Renderer (src/tui.cpp, zero-alloc frame diffing, DEC Synchronized Output)
+igris (C++20 CLI)
+├── src/main.cpp              # Command router, igris fetch, igris hash, igris git, igris db
+├── src/net.{hpp,cpp}         # Persistent HTTP/2 engine (WinHTTP on Windows, libcurl on POSIX)
+└── src/pm/
+    ├── process.{hpp,cpp}     # Safe process runner (CreateProcessA on Windows, fork/execvp on POSIX)
+    ├── db.{hpp,cpp}          # SQLite3 WAL database (packages, deps, refs, history, profiles)
+    ├── winget.{hpp,cpp}      # WinGet provider (--source winget speedup + table parser)
+    ├── sources.{hpp,cpp}     # Multi-source discovery (WinGet/Scoop/Choco/Brew/apt/GitHub)
+    ├── deps.{hpp,cpp}        # System runtime detection & ownership-safe cleanup
+    ├── installer.{hpp,cpp}   # Universal installer (EXE/MSI/ZIP/PS1 with Zip-Slip & SHA-256)
+    ├── env.{hpp,cpp}         # PATH inspection, add-path, and backup-first clean
+    ├── profiles.{hpp,cpp}    # Reproducible JSON profiles (~/.igris/profiles/)
+    ├── sys.{hpp,cpp}         # System utilities (info, disk, ports, ps, kill, services, ip, clean)
+    ├── safe_bridge.{hpp,cpp} # Dynamic loader (LoadLibraryA / dlopen) for igris-safe
+    └── cli.{hpp,cpp}         # Parallel multi-source search, install, uninstall, doctor, deps
+
+igris-safe (Rust cdylib, #![forbid(unsafe_code)] core)
+├── src/guards.rs             # URL validator, installer detector, Zip-Slip guard, filename sanitizer, SHA-256
+└── src/lib.rs                # C ABI exports (compatible across MSVC Rust & MinGW C++)
 ```
 
-## Module Boundaries
+## Key Design Decisions
 
-- **Engine Core (`igris::engine`)**: `dom`, `css`, `layout`, `display_list` — zero dependency on the TUI framework.
-- **Browser Core (`scout::BrowserEngine`)**: headless navigation, cookies, history, bookmarks, downloads, page/search cache, ad-block shield, and MCP JSON-RPC interface.
-- **Networking**: native WinHTTP (Windows) with planned `curl` (`8.21.0`) cross-platform backend via Beru.
-- **Media**: native GDI+ 24-bit RGB half-block image renderer + `yt-dlp`/`ffmpeg` in-terminal video playback (`Ctrl+P`).
-- **TUI & CLI**: chrome-style multi-tab terminal interface + CLI (`tui`, `web`, `index`, `search`, `bench`, `mcp`).
-
-## Beru Dependency Audit (v0.6.9, 223 packages indexed)
-
-| Component | Package | Status in Beru Registry |
-|---|---|---|
-| TUI | `ftxui` | Available (`5.0.0`) |
-| HTTP | `curl` | Available (`8.21.0`) |
-| Storage | `sqlite3` | In registry (`3.46.0`), **SHA-256 mismatch** in index (`expected: 678e72...`, `actual: 6f8e6a...`); linked via CMake fallback until hash is fixed |
-| Logging | `spdlog` | Available (`1.14.1`) — **added & built via Beru** |
-| Testing | `catch2` | Available (`3.7.0`) |
-| HTML/CSS | `lexbor` | Custom recipe validated: `recipes/lexbor/recipe.toml` (`v2.4.0`) |
-| JavaScript | `quickjs` | Custom recipe validated: `recipes/quickjs/recipe.toml` (`v2024.1.13`) |
-| URL | `ada` | Custom recipe validated: `recipes/ada/recipe.toml` (`v2.9.2`) |
-| SQLite (fixed hash) | `sqlite3` | Custom recipe validated: `recipes/sqlite3/recipe.toml` (`v3.46.0`) |
+- **No shell concatenation:** External processes run via `CreateProcessA` (Windows) or `fork`/`execvp` (Linux/macOS) with explicit argv arrays.
+- **Rust for untrusted inputs:** URLs, archive entry paths, filenames, installer formats, and SHA-256 hashing execute inside `igris_safe` with zero external crates.
+- **Ownership-safe dependency tracking:** Pre-existing and external runtimes (`vcruntime`, `dotnet`, `python`, `node`, `java`, `git`, `ffmpeg`) are never auto-removed even when `ref_count == 0`.
+- **SQLite3 WAL persistence:** Independent database (`~/.igris/igris_pm.db`) with foreign keys, schema versioning, integrity checks, and `igris db backup`/`restore`.
+- **Parallel package search:** `igris search` queries WinGet, Scoop, Chocolatey, and GitHub (`--online`) concurrently via `std::async`.
+- **Persistent HTTP/2 engine:** `igris fetch` reuses keep-alive sessions with custom `IGRIS/0.2.0` User-Agent and supports resumable downloads (`-C/--continue`).

@@ -12,6 +12,8 @@ Complete CLI reference for **IGRIS v0.2.0** — Intelligent Windows Package, Dep
 | `igris --version` / `-v` | Show version and tagline |
 | `igris doctor` | Check admin status, WinGet, Rust `igris_safe.dll`, SQLite DB integrity, and detected runtimes |
 | `igris history [--json]` | Show recent install, upgrade, uninstall, and profile operations |
+| `igris db backup [file]` | Snapshot `igris_pm.db` (defaults to `~/.igris/igris_pm.backup.db`) |
+| `igris db restore <file>` | Restore `igris_pm.db` from a backup snapshot |
 
 ---
 
@@ -57,6 +59,7 @@ Complete CLI reference for **IGRIS v0.2.0** — Intelligent Windows Package, Dep
 |---|---|
 | `igris env path` | List User PATH and System PATH entries with `[OK]`, `[BROKEN]`, and `[DUP]` status |
 | `igris env doctor` | Full PATH audit with summary counts |
+| `igris env clean [--dry-run]` | Backup User PATH to `~/.igris/path_backup.txt` and remove broken/duplicate entries |
 | `igris env get <NAME>` | Print an environment variable value |
 | `igris env add-path <dir> [--dry-run]` | Safely append an existing directory to User PATH (`HKCU\Environment`) |
 
@@ -103,6 +106,7 @@ Powered by IGRIS's own persistent HTTP/2 engine (**WinHTTP** on Windows, **`libc
 | `-H, --header "K: V"` | Add custom HTTP header (repeatable) |
 | `-d, --data <body\|@file>` | Request body (auto-sets `application/json` for `{...}`/`[...]`) |
 | `-o, --output <file>` | Binary-safe download to file (up to 256 MB) |
+| `-C, --continue` | Resume partial download using HTTP `Range` (`206 Partial Content`) |
 | `-i, --include` | Include raw HTTP response headers in stdout |
 | `-I, --head` | Send `HEAD` request and print headers only |
 | `-f, --fail` | Exit with code `22` on HTTP >= 400 |
