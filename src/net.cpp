@@ -214,8 +214,8 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
     struct CurlCtx {
-        HttpResponse* resp;
-        std::size_t max_bytes;
+        HttpResponse* resp = nullptr;
+        std::size_t max_bytes = 4 * 1024 * 1024;
     } ctx{&resp, opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024)};
 
     auto write_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
