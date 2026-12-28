@@ -35,74 +35,49 @@ if(MINGW AND IGRIS_STATIC_MINGW)
     add_link_options(-static -static-libgcc -static-libstdc++)
 endif()
 
-add_library(scout_core STATIC
-    src/tokenizer.cpp
-    src/index.cpp
-    src/indexer.cpp
+add_library(igris_core STATIC
     src/net.cpp
-    src/html.cpp
-    src/ddg.cpp
-    src/media.cpp
-    src/browser_engine.cpp
-    src/dom.cpp
-    src/css.cpp
-    src/layout.cpp
-    src/display_list.cpp
-    src/storage.cpp
-    src/graphics.cpp
-    src/headless.cpp
-    src/mcp.cpp
     src/pm/process.cpp
     src/pm/db.cpp
     src/pm/winget.cpp
     src/pm/deps.cpp
     src/pm/cli.cpp
 )
-target_include_directories(scout_core PUBLIC src)
+target_include_directories(igris_core PUBLIC src)
 
 find_package(SQLite3 QUIET)
 if(SQLite3_FOUND)
-    target_link_libraries(scout_core PUBLIC SQLite::SQLite3)
+    target_link_libraries(igris_core PUBLIC SQLite::SQLite3)
 else()
     find_library(SQLITE3_LIB NAMES sqlite3)
     if(SQLITE3_LIB)
-        target_link_libraries(scout_core PUBLIC ${SQLITE3_LIB})
+        target_link_libraries(igris_core PUBLIC ${SQLITE3_LIB})
     else()
-        target_link_libraries(scout_core PUBLIC sqlite3)
+        target_link_libraries(igris_core PUBLIC sqlite3)
     endif()
 endif()
 
 if(COMMAND beru_link_dependencies)
-    beru_link_dependencies(scout_core)
+    beru_link_dependencies(igris_core)
 else()
     find_package(spdlog QUIET)
     if(spdlog_FOUND)
-        target_link_libraries(scout_core PUBLIC spdlog::spdlog)
+        target_link_libraries(igris_core PUBLIC spdlog::spdlog)
     endif()
 endif()
 
 if(WIN32)
-    target_link_libraries(scout_core PUBLIC winhttp gdiplus ole32)
+    target_link_libraries(igris_core PUBLIC winhttp advapi32)
 endif()
 
-add_executable(igris src/main.cpp src/tui.cpp)
-target_link_libraries(igris PRIVATE scout_core)
+add_executable(igris src/main.cpp)
+target_link_libraries(igris PRIVATE igris_core)
 
 if(COMMAND beru_link_dependencies)
     beru_link_dependencies(igris)
 endif()
 
-add_library(igris_ffi SHARED src/ffi.cpp)
-target_compile_definitions(igris_ffi PRIVATE IGRIS_FFI_BUILD)
-target_link_libraries(igris_ffi PRIVATE scout_core)
-if(WIN32)
-    set_target_properties(igris_ffi PROPERTIES PREFIX "")
-endif()
-if(COMMAND beru_link_dependencies)
-    beru_link_dependencies(igris_ffi)
-endif()
-
 enable_testing()
-add_executable(scout_tests tests/test_main.cpp)
-target_link_libraries(scout_tests PRIVATE scout_core)
-add_test(NAME scout_tests COMMAND scout_tests)
+add_executable(igris_tests tests/test_main.cpp)
+target_link_libraries(igris_tests PRIVATE igris_core)
+add_test(NAME igris_tests COMMAND igris_tests)
