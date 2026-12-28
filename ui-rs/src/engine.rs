@@ -20,6 +20,62 @@ pub struct ListEntry {
     pub target: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Normal = 0,
+    Heading = 1,
+    SubHeading = 2,
+    Quote = 3,
+    Code = 4,
+    ListItem = 5,
+    TableRow = 6,
+    Image = 7,
+    RawAnsi = 8,
+    Rule = 9,
+}
+
+impl LineKind {
+    pub fn from_int(v: i32) -> Self {
+        match v {
+            1 => Self::Heading,
+            2 => Self::SubHeading,
+            3 => Self::Quote,
+            4 => Self::Code,
+            5 => Self::ListItem,
+            6 => Self::TableRow,
+            7 => Self::Image,
+            8 => Self::RawAnsi,
+            9 => Self::Rule,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PageLine {
+    pub kind: LineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PageLink {
+    pub index: usize,
+    pub text: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PageData {
+    pub title: String,
+    pub url: String,
+    pub status_code: i32,
+    pub bytes: usize,
+    pub elapsed_ms: f64,
+    pub from_cache: bool,
+    pub lines: Vec<PageLine>,
+    pub links: Vec<PageLink>,
+}
+
 pub fn find_igris_binary() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -64,14 +120,15 @@ fn find_ffi_library() -> Option<PathBuf> {
     None
 }
 
-// ---------- Direct In-Process C ABI FFI Backend (Zero Subprocess / Zero JSON) ----------
+// ---------- Direct In-Process C ABI FFI Backend ----------
 
 type CreateFn = unsafe extern "C" fn() -> u64;
 type DestroyFn = unsafe extern "C" fn(u64);
-type NavigateFn = unsafe extern "C" fn(u64, *const c_char, c_int) -> *const c_char;
+type NavigateExFn = unsafe extern "C" fn(u64, *const c_char, c_int, c_int, c_int) -> *const c_char;
 type SearchFn = unsafe extern "C" fn(u64, *const c_char) -> *const c_char;
 type SimpleFn = unsafe extern "C" fn(u64) -> *const c_char;
 type ToggleBookmarkFn = unsafe extern "C" fn(u64, *const c_char, *const c_char) -> c_int;
+type SavePageFn = unsafe extern "C" fn(u64, *const c_char) -> *const c_char;
 
 #[cfg(windows)]
 mod dynlib {
@@ -177,13 +234,15 @@ struct FfiBackend {
     _lib: dynlib::DynLib,
     handle: u64,
     destroy_fn: DestroyFn,
-    navigate_fn: NavigateFn,
+    navigate_ex_fn: NavigateExFn,
     search_fn: SearchFn,
     bookmarks_fn: SimpleFn,
     history_fn: SimpleFn,
     downloads_fn: SimpleFn,
+    cookies_fn: Option<SimpleFn>,
     status_fn: SimpleFn,
     toggle_bookmark_fn: ToggleBookmarkFn,
+    save_page_fn: Option<SavePageFn>,
 }
 
 impl FfiBackend {
@@ -192,14 +251,21 @@ impl FfiBackend {
             let lib = dynlib::DynLib::open(path)?;
             let create_fn: CreateFn = std::mem::transmute(lib.symbol("igris_engine_create")?);
             let destroy_fn: DestroyFn = std::mem::transmute(lib.symbol("igris_engine_destroy")?);
-            let navigate_fn: NavigateFn = std::mem::transmute(lib.symbol("igris_engine_navigate")?);
+            let navigate_ex_fn: NavigateExFn =
+                std::mem::transmute(lib.symbol("igris_engine_navigate_ex")?);
             let search_fn: SearchFn = std::mem::transmute(lib.symbol("igris_engine_search")?);
             let bookmarks_fn: SimpleFn = std::mem::transmute(lib.symbol("igris_engine_bookmarks")?);
             let history_fn: SimpleFn = std::mem::transmute(lib.symbol("igris_engine_history")?);
             let downloads_fn: SimpleFn = std::mem::transmute(lib.symbol("igris_engine_downloads")?);
+            let cookies_fn: Option<SimpleFn> = lib
+                .symbol("igris_engine_cookies")
+                .map(|p| std::mem::transmute(p));
             let status_fn: SimpleFn = std::mem::transmute(lib.symbol("igris_engine_status")?);
             let toggle_bookmark_fn: ToggleBookmarkFn =
                 std::mem::transmute(lib.symbol("igris_engine_toggle_bookmark")?);
+            let save_page_fn: Option<SavePageFn> = lib
+                .symbol("igris_engine_save_page")
+                .map(|p| std::mem::transmute(p));
 
             let handle = create_fn();
             if handle == 0 {
@@ -209,13 +275,15 @@ impl FfiBackend {
                 _lib: lib,
                 handle,
                 destroy_fn,
-                navigate_fn,
+                navigate_ex_fn,
                 search_fn,
                 bookmarks_fn,
                 history_fn,
                 downloads_fn,
+                cookies_fn,
                 status_fn,
                 toggle_bookmark_fn,
+                save_page_fn,
             })
         }
     }
@@ -227,16 +295,29 @@ impl FfiBackend {
         unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
     }
 
-    fn navigate(&mut self, url: &str) -> Result<String, String> {
+    fn navigate_ex(
+        &mut self,
+        url: &str,
+        wrap_width: i32,
+        force_fresh: bool,
+        incognito: bool,
+    ) -> Result<PageData, String> {
         let cu = CString::new(url).map_err(|e| e.to_string())?;
-        let raw = unsafe { Self::cstr_to_string((self.navigate_fn)(self.handle, cu.as_ptr(), 88)) };
-        Ok(raw)
+        let raw = unsafe {
+            Self::cstr_to_string((self.navigate_ex_fn)(
+                self.handle,
+                cu.as_ptr(),
+                wrap_width,
+                if force_fresh { 1 } else { 0 },
+                if incognito { 1 } else { 0 },
+            ))
+        };
+        parse_navigate_ex(&raw, url)
     }
 
     fn search(&mut self, query: &str) -> Result<String, String> {
         let cq = CString::new(query).map_err(|e| e.to_string())?;
-        let raw = unsafe { Self::cstr_to_string((self.search_fn)(self.handle, cq.as_ptr())) };
-        Ok(raw)
+        Ok(unsafe { Self::cstr_to_string((self.search_fn)(self.handle, cq.as_ptr())) })
     }
 
     fn bookmarks(&mut self) -> Result<String, String> {
@@ -251,6 +332,14 @@ impl FfiBackend {
         Ok(unsafe { Self::cstr_to_string((self.downloads_fn)(self.handle)) })
     }
 
+    fn cookies(&mut self) -> Result<String, String> {
+        if let Some(f) = self.cookies_fn {
+            Ok(unsafe { Self::cstr_to_string(f(self.handle)) })
+        } else {
+            Ok("No cookies stored.".to_string())
+        }
+    }
+
     fn status(&mut self) -> String {
         unsafe { Self::cstr_to_string((self.status_fn)(self.handle)) }
     }
@@ -261,6 +350,15 @@ impl FfiBackend {
         let added = unsafe { (self.toggle_bookmark_fn)(self.handle, ct.as_ptr(), cu.as_ptr()) };
         Ok(added != 0)
     }
+
+    fn save_page(&mut self, url: &str) -> Result<String, String> {
+        if let Some(f) = self.save_page_fn {
+            let cu = CString::new(url).map_err(|e| e.to_string())?;
+            Ok(unsafe { Self::cstr_to_string(f(self.handle, cu.as_ptr())) })
+        } else {
+            Err("Save page unavailable".to_string())
+        }
+    }
 }
 
 impl Drop for FfiBackend {
@@ -269,6 +367,67 @@ impl Drop for FfiBackend {
             (self.destroy_fn)(self.handle);
         }
     }
+}
+
+fn parse_navigate_ex(raw: &str, fallback_url: &str) -> Result<PageData, String> {
+    if let Some(err) = raw.strip_prefix("ERR\t") {
+        return Err(err.trim().to_string());
+    }
+    if raw.starts_with("Error:") {
+        return Err(raw.trim().to_string());
+    }
+
+    let mut page = PageData {
+        title: fallback_url.to_string(),
+        url: fallback_url.to_string(),
+        status_code: 0,
+        bytes: 0,
+        elapsed_ms: 0.0,
+        from_cache: false,
+        lines: Vec::new(),
+        links: Vec::new(),
+    };
+
+    for line in raw.lines() {
+        if line == "OK" || line.is_empty() {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("TITLE\t") {
+            if !v.trim().is_empty() {
+                page.title = v.trim().to_string();
+            }
+        } else if let Some(v) = line.strip_prefix("URL\t") {
+            if !v.trim().is_empty() {
+                page.url = v.trim().to_string();
+            }
+        } else if let Some(v) = line.strip_prefix("META\t") {
+            let parts: Vec<&str> = v.split('\t').collect();
+            if parts.len() >= 4 {
+                page.status_code = parts[0].parse().unwrap_or(0);
+                page.bytes = parts[1].parse().unwrap_or(0);
+                page.elapsed_ms = parts[2].parse().unwrap_or(0.0);
+                page.from_cache = parts[3].trim() == "1";
+            }
+        } else if let Some(v) = line.strip_prefix("LINE\t") {
+            if let Some((k, text)) = v.split_once('\t') {
+                let kind = LineKind::from_int(k.parse().unwrap_or(0));
+                page.lines.push(PageLine {
+                    kind,
+                    text: text.to_string(),
+                });
+            }
+        } else if let Some(v) = line.strip_prefix("LINK\t") {
+            let parts: Vec<&str> = v.splitn(3, '\t').collect();
+            if parts.len() == 3 {
+                page.links.push(PageLink {
+                    index: parts[0].parse().unwrap_or(page.links.len() + 1),
+                    text: parts[1].to_string(),
+                    url: parts[2].to_string(),
+                });
+            }
+        }
+    }
+    Ok(page)
 }
 
 // ---------- Fallback MCP JSON-RPC Backend ----------
@@ -309,7 +468,7 @@ impl McpBackend {
             "initialize",
             json!({
                 "protocolVersion": "2024-11-05",
-                "clientInfo": { "name": "igris-ui", "version": "0.2.0" },
+                "clientInfo": { "name": "igris-ui", "version": "0.3.0" },
                 "capabilities": {}
             }),
         )?;
@@ -388,7 +547,6 @@ impl EngineClient {
     pub fn spawn() -> Result<Self, String> {
         let bin_path = find_igris_binary();
 
-        // Prefer direct in-process C++ FFI link (`igris_ffi.dll` / `.so` / `.dylib`)
         if let Some(lib_path) = find_ffi_library() {
             if let Some(ffi) = FfiBackend::try_load(&lib_path) {
                 return Ok(Self {
@@ -398,7 +556,6 @@ impl EngineClient {
             }
         }
 
-        // Fallback to `igris mcp` stdio JSON-RPC
         let mcp = McpBackend::spawn(&bin_path)?;
         Ok(Self {
             bin_path,
@@ -417,19 +574,45 @@ impl EngineClient {
         }
     }
 
-    pub fn navigate(&mut self, url: &str) -> Result<(String, Vec<String>), String> {
-        let raw = match &mut self.backend {
-            Backend::Ffi(f) => f.navigate(url)?,
-            Backend::Mcp(m) => m.call_tool("igris_navigate", json!({ "url": url }))?,
-        };
-        if raw.starts_with("Error:") {
-            return Err(raw);
+    pub fn navigate(
+        &mut self,
+        url: &str,
+        wrap_width: i32,
+        force_fresh: bool,
+        incognito: bool,
+    ) -> Result<PageData, String> {
+        match &mut self.backend {
+            Backend::Ffi(f) => f.navigate_ex(url, wrap_width, force_fresh, incognito),
+            Backend::Mcp(m) => {
+                let raw = m.call_tool("igris_navigate", json!({ "url": url }))?;
+                if raw.starts_with("Error:") {
+                    return Err(raw);
+                }
+                let mut lines_iter = raw.lines();
+                let title = lines_iter.next().unwrap_or(url).trim().to_string();
+                let resolved_url = lines_iter.next().unwrap_or(url).trim().to_string();
+                let lines = lines_iter
+                    .map(|l| PageLine {
+                        kind: LineKind::Normal,
+                        text: l.to_string(),
+                    })
+                    .collect();
+                Ok(PageData {
+                    title: if title.is_empty() { url.to_string() } else { title },
+                    url: if resolved_url.is_empty() {
+                        url.to_string()
+                    } else {
+                        resolved_url
+                    },
+                    status_code: 200,
+                    bytes: 0,
+                    elapsed_ms: 0.0,
+                    from_cache: false,
+                    lines,
+                    links: Vec::new(),
+                })
+            }
         }
-        let mut lines = raw.lines();
-        let title = lines.next().unwrap_or(url).trim().to_string();
-        let _echo_url = lines.next();
-        let body: Vec<String> = lines.map(|l| l.to_string()).collect();
-        Ok((if title.is_empty() { url.to_string() } else { title }, body))
     }
 
     pub fn search(&mut self, query: &str) -> Result<Vec<SearchResult>, String> {
@@ -474,7 +657,9 @@ impl EngineClient {
                     continue;
                 }
             }
-            if cur_url.is_empty() && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            if cur_url.is_empty()
+                && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            {
                 cur_url = trimmed.to_string();
             } else if !cur_snip.is_empty() {
                 cur_snip.push(' ');
@@ -529,6 +714,14 @@ impl EngineClient {
         Ok(out)
     }
 
+    pub fn cookies(&mut self) -> Result<Vec<ListEntry>, String> {
+        let raw = match &mut self.backend {
+            Backend::Ffi(f) => f.cookies()?,
+            Backend::Mcp(_) => "No cookies stored.".to_string(),
+        };
+        Ok(parse_arrow_list(&raw))
+    }
+
     pub fn status(&mut self) -> String {
         match &mut self.backend {
             Backend::Ffi(f) => f.status(),
@@ -541,7 +734,14 @@ impl EngineClient {
     pub fn toggle_bookmark(&mut self, title: &str, url: &str) -> Result<bool, String> {
         match &mut self.backend {
             Backend::Ffi(f) => f.toggle_bookmark(title, url),
-            Backend::Mcp(_) => Err("Bookmark toggle requires direct FFI link (igris_ffi.dll)".to_string()),
+            Backend::Mcp(_) => Err("Bookmark toggle requires direct FFI link".to_string()),
+        }
+    }
+
+    pub fn save_page(&mut self, url: &str) -> Result<String, String> {
+        match &mut self.backend {
+            Backend::Ffi(f) => f.save_page(url),
+            Backend::Mcp(_) => Err("Save page requires direct FFI link".to_string()),
         }
     }
 }

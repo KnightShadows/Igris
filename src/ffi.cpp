@@ -1,6 +1,7 @@
 #include "ffi.hpp"
 #include "browser_engine.hpp"
 
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -8,9 +9,24 @@
 
 namespace {
 
+std::string sanitize_tsv_field(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (char c : in) {
+        if (c == '\r' || c == '\n' || c == '\t') {
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
 struct EngineSlot {
     scout::BrowserEngine engine;
     std::string last_output;
+    std::string last_nav_url;
+    scout::NavigateResult last_nav;
     std::mutex call_mu;
 
     EngineSlot() {
@@ -58,6 +74,8 @@ IGRIS_FFI_API const char* igris_engine_navigate(std::uint64_t handle, const char
         slot->last_output = "Error: " + r.error;
         return slot->last_output.c_str();
     }
+    slot->last_nav_url = r.url;
+    slot->last_nav = r;
 
     slot->last_output.clear();
     slot->last_output.append(r.page.title);
@@ -68,6 +86,61 @@ IGRIS_FFI_API const char* igris_engine_navigate(std::uint64_t handle, const char
         slot->last_output.append(r.page.lines[i].text);
         slot->last_output.push_back('\n');
     }
+    return slot->last_output.c_str();
+}
+
+IGRIS_FFI_API const char* igris_engine_navigate_ex(std::uint64_t handle,
+                                                   const char* url,
+                                                   int wrap_width,
+                                                   int force_fresh,
+                                                   int incognito) {
+    EngineSlot* slot = find_slot(handle);
+    if (!slot) return "ERR\tInvalid engine handle";
+    std::lock_guard<std::mutex> lock(slot->call_mu);
+
+    const std::string target = url ? url : "";
+    const int width = wrap_width > 20 ? wrap_width : 88;
+    const auto r = slot->engine.navigate(target, width, force_fresh != 0, incognito != 0);
+    if (!r.error.empty()) {
+        slot->last_output = "ERR\t" + sanitize_tsv_field(r.error);
+        return slot->last_output.c_str();
+    }
+
+    slot->last_nav_url = r.url;
+    slot->last_nav = r;
+
+    char meta_buf[128];
+    std::snprintf(meta_buf, sizeof(meta_buf), "META\t%d\t%zu\t%.1f\t%d\n",
+                  r.status_code, r.bytes, r.elapsed_ms, r.from_cache ? 1 : 0);
+
+    slot->last_output.clear();
+    slot->last_output.append("OK\n");
+    slot->last_output.append("TITLE\t");
+    slot->last_output.append(sanitize_tsv_field(r.page.title));
+    slot->last_output.push_back('\n');
+    slot->last_output.append("URL\t");
+    slot->last_output.append(sanitize_tsv_field(r.url));
+    slot->last_output.push_back('\n');
+    slot->last_output.append(meta_buf);
+
+    for (std::size_t i = 0; i < r.page.lines.size() && i < 800; ++i) {
+        slot->last_output.append("LINE\t");
+        slot->last_output.append(std::to_string(static_cast<int>(r.page.lines[i].kind)));
+        slot->last_output.push_back('\t');
+        slot->last_output.append(sanitize_tsv_field(r.page.lines[i].text));
+        slot->last_output.push_back('\n');
+    }
+
+    for (std::size_t i = 0; i < r.page.links.size() && i < 300; ++i) {
+        slot->last_output.append("LINK\t");
+        slot->last_output.append(std::to_string(r.page.links[i].index));
+        slot->last_output.push_back('\t');
+        slot->last_output.append(sanitize_tsv_field(r.page.links[i].text));
+        slot->last_output.push_back('\t');
+        slot->last_output.append(sanitize_tsv_field(r.page.links[i].url));
+        slot->last_output.push_back('\n');
+    }
+
     return slot->last_output.c_str();
 }
 
@@ -155,6 +228,26 @@ IGRIS_FFI_API const char* igris_engine_downloads(std::uint64_t handle) {
     return slot->last_output.c_str();
 }
 
+IGRIS_FFI_API const char* igris_engine_cookies(std::uint64_t handle) {
+    EngineSlot* slot = find_slot(handle);
+    if (!slot) return "";
+    std::lock_guard<std::mutex> lock(slot->call_mu);
+
+    slot->last_output.clear();
+    for (const auto& c : slot->engine.cookies()) {
+        slot->last_output.append(c.host);
+        slot->last_output.append(": ");
+        slot->last_output.append(c.name);
+        slot->last_output.append(" -> ");
+        slot->last_output.append(c.value);
+        slot->last_output.push_back('\n');
+    }
+    if (slot->last_output.empty()) {
+        slot->last_output = "No cookies stored.";
+    }
+    return slot->last_output.c_str();
+}
+
 IGRIS_FFI_API const char* igris_engine_status(std::uint64_t handle) {
     EngineSlot* slot = find_slot(handle);
     if (!slot) return "engine offline";
@@ -176,6 +269,31 @@ IGRIS_FFI_API int igris_engine_toggle_bookmark(std::uint64_t handle, const char*
     const std::string t = title ? title : url;
     const std::string u = url;
     return slot->engine.toggle_bookmark(t, u) ? 1 : 0;
+}
+
+IGRIS_FFI_API const char* igris_engine_save_page(std::uint64_t handle, const char* url) {
+    EngineSlot* slot = find_slot(handle);
+    if (!slot) return "Error: invalid engine handle";
+    std::lock_guard<std::mutex> lock(slot->call_mu);
+
+    const std::string target = url ? url : "";
+    if (!slot->last_nav_url.empty() && (target.empty() || target == slot->last_nav_url)) {
+        const auto d = slot->engine.save_page(slot->last_nav.page.title, slot->last_nav.url, slot->last_nav.page);
+        slot->last_output = "Saved " + d.filename + " (" + std::to_string(d.bytes) + " bytes)";
+        return slot->last_output.c_str();
+    }
+    if (target.empty()) {
+        slot->last_output = "Error: no page loaded to save";
+        return slot->last_output.c_str();
+    }
+    const auto r = slot->engine.navigate(target, 88, false, false);
+    if (!r.error.empty()) {
+        slot->last_output = "Error: " + r.error;
+        return slot->last_output.c_str();
+    }
+    const auto d = slot->engine.save_page(r.page.title, r.url, r.page);
+    slot->last_output = "Saved " + d.filename + " (" + std::to_string(d.bytes) + " bytes)";
+    return slot->last_output.c_str();
 }
 
 } // extern "C"

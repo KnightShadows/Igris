@@ -18,16 +18,33 @@ extern "C" {
 IGRIS_FFI_API std::uint64_t igris_engine_create();
 IGRIS_FFI_API void igris_engine_destroy(std::uint64_t handle);
 
-// Core browser operations. Returned C strings are owned by the engine handle and
-// remain valid until the next call on the same handle or igris_engine_destroy().
+// Legacy plain-text navigation helper.
 IGRIS_FFI_API const char* igris_engine_navigate(std::uint64_t handle, const char* url, int wrap_width);
+
+// Rich structured navigation returning TSV-style records:
+//   OK
+//   TITLE\t<title>
+//   URL\t<final_url>
+//   META\t<status_code>\t<bytes>\t<elapsed_ms>\t<from_cache:0|1>
+//   LINE\t<RenderedLineKind int>\t<text>
+//   LINK\t<index>\t<text>\t<url>
+// or:
+//   ERR\t<message>
+IGRIS_FFI_API const char* igris_engine_navigate_ex(std::uint64_t handle,
+                                                   const char* url,
+                                                   int wrap_width,
+                                                   int force_fresh,
+                                                   int incognito);
+
 IGRIS_FFI_API const char* igris_engine_search(std::uint64_t handle, const char* query);
 IGRIS_FFI_API const char* igris_engine_bookmarks(std::uint64_t handle);
 IGRIS_FFI_API const char* igris_engine_history(std::uint64_t handle);
 IGRIS_FFI_API const char* igris_engine_downloads(std::uint64_t handle);
+IGRIS_FFI_API const char* igris_engine_cookies(std::uint64_t handle);
 IGRIS_FFI_API const char* igris_engine_status(std::uint64_t handle);
 
-// Optional helper to toggle a bookmark directly from Rust UI.
+// Actions
 IGRIS_FFI_API int igris_engine_toggle_bookmark(std::uint64_t handle, const char* title, const char* url);
+IGRIS_FFI_API const char* igris_engine_save_page(std::uint64_t handle, const char* url);
 
 } // extern "C"

@@ -5,18 +5,22 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Mode, TabContent};
+use crate::engine::{LineKind, PageData};
 
 // Solo Leveling Obsidian & Blood-Red Palette
 const BG_OBSIDIAN: Color = Color::Rgb(13, 14, 19);
 const BG_CHROME: Color = Color::Rgb(22, 24, 34);
 const BG_CARD: Color = Color::Rgb(20, 22, 31);
 const BG_CARD_ACTIVE: Color = Color::Rgb(34, 24, 32);
+const BG_CODE: Color = Color::Rgb(24, 27, 38);
 const ACCENT_RED: Color = Color::Rgb(185, 42, 56);
 const ACCENT_CRIMSON: Color = Color::Rgb(225, 65, 80);
+const ACCENT_PURPLE: Color = Color::Rgb(139, 92, 246);
 const TEXT_PRIMARY: Color = Color::Rgb(236, 239, 244);
 const TEXT_MUTED: Color = Color::Rgb(138, 145, 165);
 const TEXT_GREEN: Color = Color::Rgb(52, 211, 153);
 const TEXT_CYAN: Color = Color::Rgb(103, 232, 249);
+const TEXT_AMBER: Color = Color::Rgb(251, 191, 36);
 const BORDER_DIM: Color = Color::Rgb(45, 49, 66);
 
 pub fn render(f: &mut Frame, app: &App) {
@@ -44,6 +48,13 @@ pub fn render(f: &mut Frame, app: &App) {
         Mode::Bookmarks => render_modal(f, " Bookmarks (Enter: Open | Esc: Close) ", app, area),
         Mode::History => render_modal(f, " History (Enter: Open | Esc: Close) ", app, area),
         Mode::Downloads => render_modal(f, " Downloads (Esc: Close) ", app, area),
+        Mode::Cookies => render_modal(f, " Cookies (Esc: Close) ", app, area),
+        Mode::Links => render_modal(
+            f,
+            " Page Links (Enter: Open | Ctrl+P: Play | Esc: Close) ",
+            app,
+            area,
+        ),
         Mode::Help => render_help_modal(f, area),
         _ => {}
     }
@@ -51,10 +62,12 @@ pub fn render(f: &mut Frame, app: &App) {
 
 fn render_tab_strip(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = Vec::new();
+    let brand_bg = if app.incognito { ACCENT_PURPLE } else { ACCENT_RED };
+    let brand_label = if app.incognito { " INCOG " } else { " IGRIS " };
     spans.push(Span::styled(
-        " IGRIS ",
+        brand_label,
         Style::default()
-            .bg(ACCENT_RED)
+            .bg(brand_bg)
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
     ));
@@ -74,14 +87,7 @@ fn render_tab_strip(f: &mut Frame, app: &App, area: Rect) {
             Style::default().bg(BG_CHROME).fg(TEXT_MUTED)
         };
         let marker = if i == app.active_tab { "│ " } else { "  " };
-        spans.push(Span::styled(
-            format!("{}{}  ", marker, t),
-            if i == app.active_tab {
-                style.fg(TEXT_PRIMARY)
-            } else {
-                style
-            },
-        ));
+        spans.push(Span::styled(format!("{}{}  ", marker, t), style));
     }
     spans.push(Span::styled(
         " + ",
@@ -94,7 +100,15 @@ fn render_tab_strip(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_nav_bar(f: &mut Frame, app: &App, area: Rect) {
     let focused = app.mode == Mode::AddressBar || app.mode == Mode::Find;
-    let border_color = if focused { ACCENT_CRIMSON } else { BORDER_DIM };
+    let border_color = if focused {
+        if app.incognito {
+            ACCENT_PURPLE
+        } else {
+            ACCENT_CRIMSON
+        }
+    } else {
+        BORDER_DIM
+    };
 
     let badge = if app.mode == Mode::Find {
         " FIND "
@@ -145,7 +159,13 @@ fn render_nav_bar(f: &mut Frame, app: &App, area: Rect) {
     let omnibox = Paragraph::new(Line::from(vec![
         Span::styled(
             if app.mode == Mode::Find { " / " } else { " @ " },
-            Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(if app.incognito {
+                    ACCENT_PURPLE
+                } else {
+                    ACCENT_CRIMSON
+                })
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(display_text, text_style),
     ]))
@@ -157,10 +177,11 @@ fn render_nav_bar(f: &mut Frame, app: &App, area: Rect) {
     );
     f.render_widget(omnibox, nav_chunks[1]);
 
+    let badge_bg = if app.incognito { ACCENT_PURPLE } else { ACCENT_RED };
     let badge_widget = Paragraph::new(badge)
         .style(
             Style::default()
-                .bg(ACCENT_RED)
+                .bg(badge_bg)
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )
@@ -168,8 +189,8 @@ fn render_nav_bar(f: &mut Frame, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(ACCENT_RED))
-                .style(Style::default().bg(ACCENT_RED)),
+                .border_style(Style::default().fg(badge_bg))
+                .style(Style::default().bg(badge_bg)),
         );
     f.render_widget(badge_widget, nav_chunks[2]);
 }
@@ -179,16 +200,23 @@ fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
     match &tab.content {
         TabContent::Home => render_home(f, app, area),
         TabContent::Search(results) => render_search(f, results, tab.selected, area),
-        TabContent::Page(lines) => render_page(f, &tab.title, &tab.address, lines, tab.scroll, &app.find_query, area),
+        TabContent::Page(page) => {
+            render_page(f, page, tab.scroll, tab.active_link, &app.find_query, area)
+        }
         TabContent::Error(err) => {
             let p = Paragraph::new(vec![
                 Line::from(""),
                 Line::from(Span::styled(
                     "  Could not load page",
-                    Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(ACCENT_CRIMSON)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
-                Line::from(Span::styled(format!("  {}", err), Style::default().fg(TEXT_PRIMARY))),
+                Line::from(Span::styled(
+                    format!("  {}", err),
+                    Style::default().fg(TEXT_PRIMARY),
+                )),
             ])
             .wrap(Wrap { trim: false })
             .style(Style::default().bg(BG_OBSIDIAN));
@@ -200,10 +228,11 @@ fn render_viewport(f: &mut Frame, app: &App, area: Rect) {
 fn render_home(f: &mut Frame, app: &App, area: Rect) {
     let lines = vec![
         Line::from(""),
-        Line::from(""),
         Line::from(Span::styled(
             "   ██╗ ██████╗ ██████╗ ██╗███████╗",
-            Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(ACCENT_CRIMSON)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             "   ██║██╔════╝ ██╔══██╗██║██╔════╝",
@@ -215,47 +244,62 @@ fn render_home(f: &mut Frame, app: &App, area: Rect) {
         )),
         Line::from(Span::styled(
             "   ██║██║   ██║██╔══██╗██║╚════██║",
-            Style::default().fg(Color::Rgb(150, 35, 48)).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Rgb(150, 35, 48))
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             "   ██║╚██████╔╝██║  ██║██║███████║",
-            Style::default().fg(Color::Rgb(120, 28, 40)).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Rgb(120, 28, 40))
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             "   ╚═╝ ╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝",
-            Style::default().fg(Color::Rgb(95, 22, 32)).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Rgb(95, 22, 32))
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
         Line::from(vec![
             Span::styled("   UI: ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("Rust (Ratatui + Crossterm)", Style::default().fg(TEXT_GREEN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Rust (Ratatui)",
+                Style::default().fg(TEXT_GREEN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("   │   Engine: ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("C++20 (Beru + SQLite + WinHTTP)", Style::default().fg(TEXT_CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "C++20 Beru (SQLite + WinHTTP + FFI)",
+                Style::default().fg(TEXT_CYAN).add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "   Quick Start",
-            Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+            "   Full Browser Controls",
+            Style::default()
+                .fg(TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(vec![
             Span::styled("   • ", Style::default().fg(ACCENT_CRIMSON)),
-            Span::styled("Type a query (e.g. ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("rust ratatui", Style::default().fg(TEXT_PRIMARY)),
-            Span::styled(") to search DuckDuckGo", Style::default().fg(TEXT_MUTED)),
+            Span::styled("n / p / l ", Style::default().fg(TEXT_CYAN)),
+            Span::styled("follow & browse hyperlinks on any webpage", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(vec![
             Span::styled("   • ", Style::default().fg(ACCENT_CRIMSON)),
-            Span::styled("Type a URL (e.g. ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("youtube.com/watch?v=...", Style::default().fg(TEXT_PRIMARY)),
-            Span::styled(") and press ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("Ctrl+P", Style::default().fg(TEXT_GREEN).add_modifier(Modifier::BOLD)),
-            Span::styled(" to play with sound", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Ctrl+S ", Style::default().fg(TEXT_GREEN)),
+            Span::styled("save page  │  ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Ctrl+D ", Style::default().fg(TEXT_GREEN)),
+            Span::styled("bookmark  │  ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Ctrl+I ", Style::default().fg(ACCENT_PURPLE)),
+            Span::styled("incognito", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(vec![
             Span::styled("   • ", Style::default().fg(ACCENT_CRIMSON)),
-            Span::styled("Press ", Style::default().fg(TEXT_MUTED)),
-            Span::styled("?", Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
-            Span::styled(" for all shortcuts", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Ctrl+P ", Style::default().fg(TEXT_AMBER)),
+            Span::styled("play video/audio with sound  │  ", Style::default().fg(TEXT_MUTED)),
+            Span::styled("Ctrl+Y / Ctrl+O ", Style::default().fg(TEXT_PRIMARY)),
+            Span::styled("copy / open URL", Style::default().fg(TEXT_MUTED)),
         ]),
         Line::from(""),
         Line::from(Span::styled(
@@ -270,7 +314,12 @@ fn render_home(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(p, area);
 }
 
-fn render_search(f: &mut Frame, results: &[crate::engine::SearchResult], selected: usize, area: Rect) {
+fn render_search(
+    f: &mut Frame,
+    results: &[crate::engine::SearchResult],
+    selected: usize,
+    area: Rect,
+) {
     if results.is_empty() {
         let empty = Paragraph::new("\n  No search results found.")
             .style(Style::default().bg(BG_OBSIDIAN).fg(TEXT_MUTED));
@@ -280,7 +329,11 @@ fn render_search(f: &mut Frame, results: &[crate::engine::SearchResult], selecte
 
     let card_h = 4u16;
     let visible = (area.height / card_h).max(1) as usize;
-    let start = if selected >= visible { selected - visible + 1 } else { 0 };
+    let start = if selected >= visible {
+        selected - visible + 1
+    } else {
+        0
+    };
     let end = (start + visible).min(results.len());
 
     let mut y = area.y;
@@ -315,15 +368,23 @@ fn render_search(f: &mut Frame, results: &[crate::engine::SearchResult], selecte
             Line::from(vec![
                 Span::styled(
                     format!("[{}] ", r.index),
-                    Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(ACCENT_CRIMSON)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     r.title.clone(),
-                    Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(TEXT_PRIMARY)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]),
             Line::from(Span::styled(
-                if snip.is_empty() { r.url.clone() } else { format!("{}  —  {}", r.url, snip) },
+                if snip.is_empty() {
+                    r.url.clone()
+                } else {
+                    format!("{}  —  {}", r.url, snip)
+                },
                 Style::default().fg(if is_sel { TEXT_CYAN } else { TEXT_GREEN }),
             )),
         ])
@@ -335,20 +396,41 @@ fn render_search(f: &mut Frame, results: &[crate::engine::SearchResult], selecte
 
 fn render_page(
     f: &mut Frame,
-    title: &str,
-    url: &str,
-    lines: &[String],
+    page: &PageData,
     scroll: usize,
+    active_link: Option<usize>,
     find_query: &str,
     area: Rect,
 ) {
+    let kb = page.bytes as f64 / 1024.0;
+    let cache_tag = if page.from_cache { "  │  CACHED" } else { "" };
+    let meta = if page.status_code > 0 {
+        format!(
+            "  {}  │  HTTP {}  │  {:.1} KB  │  {:.0} ms  │  {} links{}",
+            page.url,
+            page.status_code,
+            kb,
+            page.elapsed_ms,
+            page.links.len(),
+            cache_tag
+        )
+    } else {
+        format!("  {}  │  {} links", page.url, page.links.len())
+    };
+
+    let active_marker = active_link
+        .and_then(|i| page.links.get(i))
+        .map(|l| format!("[{}]", l.index));
+
     let mut rendered = Vec::new();
     rendered.push(Line::from(Span::styled(
-        format!("  {}", title),
-        Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+        format!("  {}", page.title),
+        Style::default()
+            .fg(TEXT_PRIMARY)
+            .add_modifier(Modifier::BOLD),
     )));
     rendered.push(Line::from(Span::styled(
-        format!("  {}", url),
+        meta,
         Style::default().fg(TEXT_GREEN),
     )));
     rendered.push(Line::from(Span::styled(
@@ -358,19 +440,82 @@ fn render_page(
 
     let fq = find_query.to_lowercase();
     let max_lines = area.height.saturating_sub(3) as usize;
-    for line in lines.iter().skip(scroll).take(max_lines.max(1)) {
-        let hit = !fq.is_empty() && line.to_lowercase().contains(&fq);
-        let style = if hit {
-            Style::default()
-                .bg(Color::Rgb(80, 35, 35))
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD)
-        } else if line.trim_start().starts_with('[') {
-            Style::default().fg(TEXT_CYAN)
+    for pl in page.lines.iter().skip(scroll).take(max_lines.max(1)) {
+        let hit = !fq.is_empty() && pl.text.to_lowercase().contains(&fq);
+        let is_active_link = active_marker
+            .as_ref()
+            .map(|m| pl.text.contains(m.as_str()))
+            .unwrap_or(false);
+
+        let line = if hit {
+            Line::from(Span::styled(
+                format!("  {}", pl.text),
+                Style::default()
+                    .bg(Color::Rgb(85, 35, 35))
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else if is_active_link {
+            Line::from(Span::styled(
+                format!("▸ {}", pl.text),
+                Style::default()
+                    .bg(BG_CARD_ACTIVE)
+                    .fg(TEXT_CYAN)
+                    .add_modifier(Modifier::BOLD),
+            ))
         } else {
-            Style::default().fg(TEXT_PRIMARY)
+            match pl.kind {
+                LineKind::Heading => Line::from(vec![
+                    Span::styled("  ▎ ", Style::default().fg(ACCENT_CRIMSON)),
+                    Span::styled(
+                        pl.text.clone(),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                LineKind::SubHeading => Line::from(Span::styled(
+                    format!("  {}", pl.text),
+                    Style::default()
+                        .fg(TEXT_CYAN)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                LineKind::Quote => Line::from(vec![
+                    Span::styled("  │ ", Style::default().fg(ACCENT_RED)),
+                    Span::styled(
+                        pl.text.clone(),
+                        Style::default()
+                            .fg(TEXT_MUTED)
+                            .add_modifier(Modifier::ITALIC),
+                    ),
+                ]),
+                LineKind::Code => Line::from(Span::styled(
+                    format!("    {} ", pl.text),
+                    Style::default().bg(BG_CODE).fg(TEXT_GREEN),
+                )),
+                LineKind::ListItem => Line::from(Span::styled(
+                    format!("  {}", pl.text),
+                    Style::default().fg(TEXT_PRIMARY),
+                )),
+                LineKind::TableRow => Line::from(Span::styled(
+                    format!("  {}", pl.text),
+                    Style::default().fg(Color::Rgb(165, 210, 235)),
+                )),
+                LineKind::Image => Line::from(Span::styled(
+                    format!("  {}", pl.text),
+                    Style::default().fg(TEXT_AMBER),
+                )),
+                LineKind::Rule => Line::from(Span::styled(
+                    "  ".to_string() + &"─".repeat(area.width.saturating_sub(4).min(76) as usize),
+                    Style::default().fg(BORDER_DIM),
+                )),
+                _ => Line::from(Span::styled(
+                    format!("  {}", pl.text),
+                    Style::default().fg(TEXT_PRIMARY),
+                )),
+            }
         };
-        rendered.push(Line::from(Span::styled(format!("  {}", line), style)));
+        rendered.push(line);
     }
 
     let p = Paragraph::new(rendered)
@@ -382,14 +527,14 @@ fn render_page(
 fn render_keybar(f: &mut Frame, _app: &App, area: Rect) {
     let keys = [
         ("Ctrl+L", "URL"),
-        ("Ctrl+T", "New Tab"),
-        ("Ctrl+W", "Close"),
+        ("n/p", "Link"),
+        ("l", "Links"),
+        ("Ctrl+S", "Save"),
+        ("Ctrl+D", "Star"),
         ("Ctrl+P", "Play"),
-        ("Ctrl+B", "Marks"),
-        ("Ctrl+H", "Hist"),
-        ("Ctrl+F", "Find"),
+        ("Ctrl+I", "Incog"),
+        ("Ctrl+K", "Cookies"),
         ("?", "Help"),
-        ("q", "Quit"),
     ];
     let mut spans = Vec::new();
     for (k, v) in keys {
@@ -401,7 +546,7 @@ fn render_keybar(f: &mut Frame, _app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
-            format!(" {} ", v),
+            format!("{} ", v),
             Style::default().bg(BG_CHROME).fg(TEXT_MUTED),
         ));
     }
@@ -412,22 +557,20 @@ fn render_keybar(f: &mut Frame, _app: &App, area: Rect) {
 }
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
+    let bg = if app.incognito { ACCENT_PURPLE } else { ACCENT_RED };
     let bar = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " ● ",
-            Style::default().bg(ACCENT_RED).fg(Color::White),
-        ),
+        Span::styled(" ● ", Style::default().bg(bg).fg(Color::White)),
         Span::styled(
             format!(" {} ", app.status),
-            Style::default().bg(ACCENT_RED).fg(Color::White),
+            Style::default().bg(bg).fg(Color::White),
         ),
     ]))
-    .style(Style::default().bg(ACCENT_RED));
+    .style(Style::default().bg(bg));
     f.render_widget(bar, area);
 }
 
 fn render_modal(f: &mut Frame, title: &str, app: &App, area: Rect) {
-    let rect = centered_rect(76, 70, area);
+    let rect = centered_rect(80, 74, area);
     f.render_widget(Clear, rect);
 
     let items: Vec<ListItem> = if app.modal_items.is_empty() {
@@ -466,26 +609,41 @@ fn render_modal(f: &mut Frame, title: &str, app: &App, area: Rect) {
 }
 
 fn render_help_modal(f: &mut Frame, area: Rect) {
-    let rect = centered_rect(64, 68, area);
+    let rect = centered_rect(68, 76, area);
     f.render_widget(Clear, rect);
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled("  Navigation", Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD))),
-        Line::from("    Ctrl+L          Focus address / search bar"),
-        Line::from("    Enter           Navigate / open selected result"),
+        Line::from(Span::styled(
+            "  Navigation",
+            Style::default()
+                .fg(ACCENT_CRIMSON)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from("    Ctrl+L          Focus address / search bar (Ctrl+U clears)"),
+        Line::from("    Enter           Navigate / follow active link or result"),
+        Line::from("    n / p           Cycle next / previous link on page"),
+        Line::from("    l               Open interactive Links picker modal"),
         Line::from("    Alt+Left/Right  Back / Forward"),
-        Line::from("    Ctrl+R          Reload current page"),
-        Line::from("    Up / Down / j k Scroll or select result"),
+        Line::from("    Ctrl+R / F5     Reload / Force reload (bypass cache)"),
+        Line::from("    Up/Down / j/k   Scroll or move selection"),
         Line::from("    g / G           Top / Bottom of page"),
         Line::from(""),
-        Line::from(Span::styled("  Tabs & Tools", Style::default().fg(ACCENT_CRIMSON).add_modifier(Modifier::BOLD))),
-        Line::from("    Ctrl+T / Ctrl+W New tab / Close tab"),
+        Line::from(Span::styled(
+            "  Browser Tools",
+            Style::default()
+                .fg(ACCENT_CRIMSON)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from("    Ctrl+T / Ctrl+W New / Close tab"),
         Line::from("    Tab / Shift+Tab Next / Previous tab"),
-        Line::from("    Ctrl+B          Bookmarks"),
-        Line::from("    Ctrl+H          History"),
-        Line::from("    Ctrl+J          Downloads"),
+        Line::from("    Ctrl+S          Save/download current page"),
+        Line::from("    Ctrl+D          Toggle bookmark (SQLite)"),
+        Line::from("    Ctrl+B / H / J  Bookmarks / History / Downloads"),
+        Line::from("    Ctrl+K          Inspect stored cookies"),
+        Line::from("    Ctrl+I          Toggle Incognito mode"),
+        Line::from("    Ctrl+Y / Ctrl+O Copy URL / Open in system browser"),
         Line::from("    Ctrl+F          Find in page"),
-        Line::from("    Ctrl+P          Play video/audio in terminal (with sound)"),
+        Line::from("    Ctrl+P          Play video/audio in terminal with sound"),
         Line::from("    Esc / q         Close modal / Quit"),
     ];
     let p = Paragraph::new(lines).block(

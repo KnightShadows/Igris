@@ -1,4 +1,4 @@
-use crate::engine::{EngineClient, ListEntry, SearchResult};
+use crate::engine::{EngineClient, ListEntry, PageData, SearchResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -8,6 +8,8 @@ pub enum Mode {
     Bookmarks,
     History,
     Downloads,
+    Cookies,
+    Links,
     Help,
 }
 
@@ -15,7 +17,7 @@ pub enum Mode {
 pub enum TabContent {
     Home,
     Search(Vec<SearchResult>),
-    Page(Vec<String>),
+    Page(PageData),
     Error(String),
 }
 
@@ -26,6 +28,7 @@ pub struct Tab {
     pub content: TabContent,
     pub scroll: usize,
     pub selected: usize,
+    pub active_link: Option<usize>,
     pub back_stack: Vec<String>,
     pub forward_stack: Vec<String>,
 }
@@ -38,6 +41,7 @@ impl Tab {
             content: TabContent::Home,
             scroll: 0,
             selected: 0,
+            active_link: None,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
         }
@@ -67,6 +71,8 @@ pub struct App {
     pub modal_selected: usize,
     pub status: String,
     pub engine_stats: String,
+    pub incognito: bool,
+    pub viewport_width: i32,
     pub should_quit: bool,
     pub pending_play_url: Option<String>,
 }
@@ -81,8 +87,10 @@ impl App {
             find_query: String::new(),
             modal_items: Vec::new(),
             modal_selected: 0,
-            status: "Ready  |  Type a URL or search query and press Enter".to_string(),
+            status: "Ready  |  Enter URL or search query  |  ? for help".to_string(),
             engine_stats,
+            incognito: false,
+            viewport_width: 96,
             should_quit: false,
             pending_play_url: None,
         }
@@ -141,7 +149,13 @@ impl App {
             || (t.contains('.') && !t.starts_with('.'))
     }
 
-    pub fn navigate_or_search(&mut self, engine: &mut EngineClient, raw: &str, push_history: bool) {
+    pub fn navigate_or_search(
+        &mut self,
+        engine: &mut EngineClient,
+        raw: &str,
+        push_history: bool,
+        force_fresh: bool,
+    ) {
         let query = raw.trim().to_string();
         if query.is_empty() {
             self.mode = Mode::Normal;
@@ -163,18 +177,28 @@ impl App {
                 format!("https://{}", query)
             };
             self.status = format!("Loading {}...", url);
-            match engine.navigate(&url) {
-                Ok((title, lines)) => {
+            let wrap = (self.viewport_width - 6).max(40);
+            match engine.navigate(&url, wrap, force_fresh, self.incognito) {
+                Ok(page) => {
+                    let link_count = page.links.len();
+                    let final_url = page.url.clone();
+                    let title = page.title.clone();
                     let tab = self.current_mut();
                     tab.title = title;
-                    tab.address = url.clone();
-                    tab.content = TabContent::Page(lines);
+                    tab.address = final_url.clone();
+                    tab.content = TabContent::Page(page);
                     tab.scroll = 0;
                     tab.selected = 0;
+                    tab.active_link = None;
                     self.status = if tab.is_video_url() {
-                        "Loaded media page  |  Press Ctrl+P to play in terminal with sound".to_string()
+                        "Media page ready  |  Ctrl+P: Play with sound  |  l: Links".to_string()
+                    } else if link_count > 0 {
+                        format!(
+                            "Loaded {}  |  {} links (n/p cycle, l list, Enter open)",
+                            final_url, link_count
+                        )
                     } else {
-                        format!("Loaded {}", url)
+                        format!("Loaded {}", final_url)
                     };
                 }
                 Err(e) => {
@@ -183,6 +207,7 @@ impl App {
                     tab.address = url;
                     tab.content = TabContent::Error(e.clone());
                     tab.scroll = 0;
+                    tab.active_link = None;
                     self.status = e;
                 }
             }
@@ -197,6 +222,7 @@ impl App {
                     tab.content = TabContent::Search(results);
                     tab.scroll = 0;
                     tab.selected = 0;
+                    tab.active_link = None;
                     self.status = format!(
                         "{} result(s) for \"{}\"  |  ↑/↓ Select  Enter Open",
                         count, query
@@ -222,7 +248,7 @@ impl App {
             if !cur.is_empty() {
                 self.current_mut().forward_stack.push(cur);
             }
-            self.navigate_or_search(engine, &prev, false);
+            self.navigate_or_search(engine, &prev, false, false);
         } else {
             self.status = "No previous page in tab history".to_string();
         }
@@ -234,9 +260,43 @@ impl App {
             if !cur.is_empty() {
                 self.current_mut().back_stack.push(cur);
             }
-            self.navigate_or_search(engine, &next, false);
+            self.navigate_or_search(engine, &next, false, false);
         } else {
             self.status = "No forward page in tab history".to_string();
+        }
+    }
+
+    pub fn cycle_link(&mut self, forward: bool) {
+        let info = match &self.current().content {
+            TabContent::Page(page) if !page.links.is_empty() => {
+                let len = page.links.len();
+                let next = match self.current().active_link {
+                    None => {
+                        if forward {
+                            0
+                        } else {
+                            len - 1
+                        }
+                    }
+                    Some(i) => {
+                        if forward {
+                            (i + 1) % len
+                        } else {
+                            (i + len - 1) % len
+                        }
+                    }
+                };
+                let link = &page.links[next];
+                Some((next, link.index, link.text.clone(), link.url.clone()))
+            }
+            _ => None,
+        };
+        if let Some((pos, idx, text, url)) = info {
+            self.current_mut().active_link = Some(pos);
+            let label = if text.trim().is_empty() { url.clone() } else { text };
+            self.status = format!("Link [{}] {}  ->  {}  (Enter: Open)", idx, label, url);
+        } else {
+            self.status = "No links on this page".to_string();
         }
     }
 
@@ -245,10 +305,15 @@ impl App {
             TabContent::Search(results) => results
                 .get(self.current().selected)
                 .map(|r| r.url.clone()),
+            TabContent::Page(page) => self
+                .current()
+                .active_link
+                .and_then(|i| page.links.get(i))
+                .map(|l| l.url.clone()),
             _ => None,
         };
         if let Some(url) = target {
-            self.navigate_or_search(engine, &url, true);
+            self.navigate_or_search(engine, &url, true, false);
         }
     }
 
@@ -257,6 +322,25 @@ impl App {
             Mode::Bookmarks => engine.bookmarks(),
             Mode::History => engine.history(),
             Mode::Downloads => engine.downloads(),
+            Mode::Cookies => engine.cookies(),
+            Mode::Links => match &self.current().content {
+                TabContent::Page(page) => Ok(page
+                    .links
+                    .iter()
+                    .map(|l| ListEntry {
+                        label: format!("[{}] {}", l.index, l.text),
+                        target: l.url.clone(),
+                    })
+                    .collect()),
+                TabContent::Search(results) => Ok(results
+                    .iter()
+                    .map(|r| ListEntry {
+                        label: format!("[{}] {}", r.index, r.title),
+                        target: r.url.clone(),
+                    })
+                    .collect()),
+                _ => Ok(Vec::new()),
+            },
             _ => Ok(Vec::new()),
         };
         match res {
@@ -276,6 +360,12 @@ impl App {
             TabContent::Search(results) => results
                 .get(self.current().selected)
                 .map(|r| r.url.clone())
+                .unwrap_or_else(|| self.current().address.clone()),
+            TabContent::Page(page) => self
+                .current()
+                .active_link
+                .and_then(|i| page.links.get(i))
+                .map(|l| l.url.clone())
                 .unwrap_or_else(|| self.current().address.clone()),
             _ => self.current().address.clone(),
         };

@@ -3,13 +3,18 @@ mod engine;
 mod ui;
 
 use std::io;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use app::{App, Mode, TabContent};
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseEventKind,
+};
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
 use engine::EngineClient;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -31,7 +36,90 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) {
     let _ = terminal.show_cursor();
 }
 
-fn run_media_player(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, bin: &std::path::Path, url: &str) -> String {
+fn copy_to_clipboard(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let escaped = text.replace('\'', "''");
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("Set-Clipboard -Value '{}'", escaped),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                if let Some(mut stdin) = c.stdin.take() {
+                    stdin.write_all(text.as_bytes())?;
+                }
+                c.wait()
+            })
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::io::Write;
+        Command::new("xclip")
+            .args(["-selection", "clipboard"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                if let Some(mut stdin) = c.stdin.take() {
+                    stdin.write_all(text.as_bytes())?;
+                }
+                c.wait()
+            })
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+fn open_external(url: &str) -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+}
+
+fn run_media_player(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    bin: &std::path::Path,
+    url: &str,
+) -> String {
     restore_terminal(terminal);
     let status = Command::new(bin).arg("play").arg(url).status();
     *terminal = match setup_terminal() {
@@ -61,11 +149,14 @@ fn main() -> io::Result<()> {
     let mut app = App::new(stats);
     let mut terminal = setup_terminal()?;
 
-    // Optional initial URL/query passed as CLI args
+    if let Ok(sz) = terminal.size() {
+        app.viewport_width = sz.width as i32;
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         let initial = args.join(" ");
-        app.navigate_or_search(&mut engine, &initial, true);
+        app.navigate_or_search(&mut engine, &initial, true, false);
     }
 
     while !app.should_quit {
@@ -74,6 +165,10 @@ fn main() -> io::Result<()> {
             app.status = run_media_player(&mut terminal, &bin, &url);
             let _ = terminal.clear();
             continue;
+        }
+
+        if let Ok(sz) = terminal.size() {
+            app.viewport_width = sz.width as i32;
         }
 
         terminal.draw(|f| ui::render(f, &app))?;
@@ -95,6 +190,7 @@ fn main() -> io::Result<()> {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
+                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
                 // Global shortcuts
                 if ctrl && key.code == KeyCode::Char('l') {
@@ -110,15 +206,35 @@ fn main() -> io::Result<()> {
                     app.close_tab();
                     continue;
                 }
-                if ctrl && key.code == KeyCode::Char('r') {
+                if (ctrl && key.code == KeyCode::Char('r')) || key.code == KeyCode::F(5) {
                     let addr = app.current().address.clone();
                     if !addr.is_empty() {
-                        app.navigate_or_search(&mut engine, &addr, false);
+                        app.navigate_or_search(&mut engine, &addr, false, shift || key.code == KeyCode::F(5));
                     }
                     continue;
                 }
                 if ctrl && key.code == KeyCode::Char('p') {
+                    if matches!(app.mode, Mode::Links | Mode::Bookmarks | Mode::History) {
+                        if let Some(it) = app.modal_items.get(app.modal_selected) {
+                            if !it.target.is_empty() {
+                                app.pending_play_url = Some(it.target.clone());
+                                app.mode = Mode::Normal;
+                                continue;
+                            }
+                        }
+                    }
                     app.request_play_current();
+                    continue;
+                }
+                if ctrl && key.code == KeyCode::Char('s') {
+                    let url = app.current().address.clone();
+                    match engine.save_page(&url) {
+                        Ok(msg) => {
+                            app.status = msg;
+                            app.engine_stats = format!("[{}]  {}", engine.mode_label(), engine.status());
+                        }
+                        Err(e) => app.status = e,
+                    }
                     continue;
                 }
                 if ctrl && key.code == KeyCode::Char('d') {
@@ -134,6 +250,37 @@ fn main() -> io::Result<()> {
                     }
                     continue;
                 }
+                if ctrl && key.code == KeyCode::Char('i') {
+                    app.incognito = !app.incognito;
+                    app.status = if app.incognito {
+                        "Incognito ON (history & cache skipped)".to_string()
+                    } else {
+                        "Incognito OFF".to_string()
+                    };
+                    continue;
+                }
+                if ctrl && key.code == KeyCode::Char('y') {
+                    let url = app.current().address.clone();
+                    if url.is_empty() {
+                        app.status = "No URL to copy".to_string();
+                    } else if copy_to_clipboard(&url) {
+                        app.status = format!("Copied URL: {}", url);
+                    } else {
+                        app.status = "Failed to copy URL".to_string();
+                    }
+                    continue;
+                }
+                if ctrl && key.code == KeyCode::Char('o') {
+                    let url = app.current().address.clone();
+                    if url.is_empty() {
+                        app.status = "No URL to open".to_string();
+                    } else if open_external(&url) {
+                        app.status = format!("Opened in system browser: {}", url);
+                    } else {
+                        app.status = "Failed to open external browser".to_string();
+                    }
+                    continue;
+                }
                 if ctrl && key.code == KeyCode::Char('b') {
                     app.open_modal(&mut engine, Mode::Bookmarks);
                     continue;
@@ -144,6 +291,10 @@ fn main() -> io::Result<()> {
                 }
                 if ctrl && key.code == KeyCode::Char('j') {
                     app.open_modal(&mut engine, Mode::Downloads);
+                    continue;
+                }
+                if ctrl && key.code == KeyCode::Char('k') {
+                    app.open_modal(&mut engine, Mode::Cookies);
                     continue;
                 }
                 if ctrl && key.code == KeyCode::Char('f') {
@@ -167,9 +318,10 @@ fn main() -> io::Result<()> {
                 match app.mode {
                     Mode::AddressBar => match key.code {
                         KeyCode::Esc => app.mode = Mode::Normal,
+                        KeyCode::Char('u') if ctrl => app.input.clear(),
                         KeyCode::Enter => {
                             let q = app.input.clone();
-                            app.navigate_or_search(&mut engine, &q, true);
+                            app.navigate_or_search(&mut engine, &q, true, false);
                         }
                         KeyCode::Backspace => {
                             app.input.pop();
@@ -179,6 +331,7 @@ fn main() -> io::Result<()> {
                     },
                     Mode::Find => match key.code {
                         KeyCode::Esc => app.mode = Mode::Normal,
+                        KeyCode::Char('u') if ctrl => app.input.clear(),
                         KeyCode::Enter => {
                             app.find_query = app.input.clone();
                             app.mode = Mode::Normal;
@@ -190,7 +343,11 @@ fn main() -> io::Result<()> {
                         KeyCode::Char(c) if !ctrl && !alt => app.input.push(c),
                         _ => {}
                     },
-                    Mode::Bookmarks | Mode::History | Mode::Downloads => match key.code {
+                    Mode::Bookmarks
+                    | Mode::History
+                    | Mode::Downloads
+                    | Mode::Cookies
+                    | Mode::Links => match key.code {
                         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
                         KeyCode::Down | KeyCode::Char('j') => {
                             if app.modal_selected + 1 < app.modal_items.len() {
@@ -203,8 +360,13 @@ fn main() -> io::Result<()> {
                         KeyCode::Enter => {
                             if let Some(it) = app.modal_items.get(app.modal_selected) {
                                 let target = it.target.clone();
-                                if !target.is_empty() {
-                                    app.navigate_or_search(&mut engine, &target, true);
+                                if !target.is_empty()
+                                    && matches!(
+                                        app.mode,
+                                        Mode::Bookmarks | Mode::History | Mode::Links
+                                    )
+                                {
+                                    app.navigate_or_search(&mut engine, &target, true, false);
                                 }
                             }
                         }
@@ -219,6 +381,9 @@ fn main() -> io::Result<()> {
                     Mode::Normal => match key.code {
                         KeyCode::Char('q') => app.should_quit = true,
                         KeyCode::Char('?') => app.mode = Mode::Help,
+                        KeyCode::Char('n') => app.cycle_link(true),
+                        KeyCode::Char('p') => app.cycle_link(false),
+                        KeyCode::Char('l') => app.open_modal(&mut engine, Mode::Links),
                         KeyCode::Tab => app.next_tab(),
                         KeyCode::BackTab => app.prev_tab(),
                         KeyCode::Down | KeyCode::Char('j') => handle_down(&mut app),
@@ -245,8 +410,8 @@ fn main() -> io::Result<()> {
                                         tab.selected = r.len() - 1;
                                     }
                                 }
-                                TabContent::Page(lines) => {
-                                    tab.scroll = lines.len().saturating_sub(15);
+                                TabContent::Page(page) => {
+                                    tab.scroll = page.lines.len().saturating_sub(15);
                                 }
                                 _ => {}
                             }
@@ -272,8 +437,8 @@ fn handle_down(app: &mut App) {
                 tab.selected += 1;
             }
         }
-        TabContent::Page(lines) => {
-            if tab.scroll + 1 < lines.len() {
+        TabContent::Page(page) => {
+            if tab.scroll + 1 < page.lines.len() {
                 tab.scroll += 1;
             }
         }
