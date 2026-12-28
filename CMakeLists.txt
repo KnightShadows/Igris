@@ -47,6 +47,7 @@ add_library(igris_core STATIC
     src/pm/env.cpp
     src/pm/profiles.cpp
     src/pm/sys.cpp
+    src/pm/toolchains.cpp
     src/pm/cli.cpp
 )
 target_include_directories(igris_core PUBLIC src)

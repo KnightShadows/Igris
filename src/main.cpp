@@ -8,6 +8,7 @@
 #include "pm/safe_bridge.hpp"
 #include "pm/sources.hpp"
 #include "pm/sys.hpp"
+#include "pm/toolchains.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -44,6 +45,7 @@ void print_usage() {
               << "  igris doctor                           Inspect system, WinGet, DB & runtimes\n"
               << "  igris hash <file>                      Compute SHA-256 via memory-safe Rust core\n"
               << "  igris git <args...>                    Run Git commands (auto-checks if Git is installed)\n"
+              << "  igris js|npm|py|pip|uv|cpp|beru|rs|cargo <args...>  Fastest ecosystem runner (bun/uv/beru/cargo)\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (replaces Invoke-WebRequest)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
@@ -260,6 +262,10 @@ int main(int argc, char** argv) {
         }
         if (cmd == "profile") return igris::pm::cmd_profile(argc, argv);
         if (cmd == "sys") return igris::pm::cmd_sys(argc, argv);
+        if (cmd == "js" || cmd == "npm" || cmd == "py" || cmd == "pip" ||
+            cmd == "uv" || cmd == "cpp" || cmd == "beru" || cmd == "rs" || cmd == "cargo") {
+            return igris::pm::cmd_toolchain(cmd.c_str(), argc, argv);
+        }
         if (cmd == "hash") {
             if (argc < 3) {
                 std::cerr << "Usage: igris hash <file>\n";
