@@ -92,22 +92,12 @@ void ensure_gdiplus() {
     }
 }
 
-std::string resolve_stream_url(const std::string& url) {
-    const std::string low = to_lower_str(strip_query_fragment(url));
-    if (low.size() >= 4 && (low.ends_with(".mp4") || low.ends_with(".webm") || low.ends_with(".mkv") || low.ends_with(".mov"))) {
-        return url;
-    }
+struct ResolvedStreams {
+    std::string video_url;
+    std::string audio_url;
+};
 
-    const std::string safe = sanitize_url_for_cmd(url);
-    std::string ytdlp_exe = "yt-dlp.exe";
-    if (const char* up = std::getenv("USERPROFILE")) {
-        const std::string local = std::string(up) + "\\.igris\\bin\\yt-dlp.exe";
-        if (GetFileAttributesA(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            ytdlp_exe = local;
-        }
-    }
-
-    // Use CreateProcessA directly (no cmd.exe quote-stripping or shell injection).
+std::string run_ytdlp_g(const std::string& ytdlp_exe, const std::string& fmt, const std::string& safe_url) {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -124,7 +114,7 @@ std::string resolve_stream_url(const std::string& url) {
     si.hStdError = h_write;
 
     PROCESS_INFORMATION pi{};
-    std::string cmdline = "\"" + ytdlp_exe + "\" --no-warnings -f \"18/bv*[height<=360]/bv*/b\" -g \"" + safe + "\"";
+    std::string cmdline = "\"" + ytdlp_exe + "\" --no-warnings -f \"" + fmt + "\" -g \"" + safe_url + "\"";
     std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
     mutable_cmd.push_back('\0');
 
@@ -149,7 +139,6 @@ std::string resolve_stream_url(const std::string& url) {
     CloseHandle(pi.hProcess);
     CloseHandle(h_read);
 
-    // Pick the first https:// or http:// line returned by yt-dlp
     std::size_t pos = 0;
     while (pos < output.size()) {
         const auto nl = output.find('\n', pos);
@@ -162,6 +151,72 @@ std::string resolve_stream_url(const std::string& url) {
         pos = nl + 1;
     }
     return "";
+}
+
+ResolvedStreams resolve_streams(const std::string& url) {
+    ResolvedStreams out;
+    const std::string low = to_lower_str(strip_query_fragment(url));
+    if (low.size() >= 4 && (low.ends_with(".mp4") || low.ends_with(".webm") || low.ends_with(".mkv") || low.ends_with(".mov"))) {
+        out.video_url = url;
+        out.audio_url = url;
+        return out;
+    }
+    if (low.size() >= 4 && (low.ends_with(".mp3") || low.ends_with(".wav") || low.ends_with(".ogg"))) {
+        out.audio_url = url;
+        return out;
+    }
+
+    const std::string safe = sanitize_url_for_cmd(url);
+    std::string ytdlp_exe = "yt-dlp.exe";
+    if (const char* up = std::getenv("USERPROFILE")) {
+        const std::string local = std::string(up) + "\\.igris\\bin\\yt-dlp.exe";
+        if (GetFileAttributesA(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            ytdlp_exe = local;
+        }
+    }
+
+    out.video_url = run_ytdlp_g(ytdlp_exe, "18/bv*[height<=360]/bv*/b", safe);
+    out.audio_url = run_ytdlp_g(ytdlp_exe, "18/ba[ext=m4a]/ba/b", safe);
+    if (out.audio_url.empty()) out.audio_url = out.video_url;
+    return out;
+}
+
+PROCESS_INFORMATION spawn_audio_player(const std::string& audio_url) {
+    PROCESS_INFORMATION pi{};
+    if (audio_url.empty()) return pi;
+
+    const std::string safe = sanitize_url_for_cmd(audio_url);
+    std::string cmdline = "ffplay -nodisp -autoexit -loglevel quiet -i \"" + safe + "\"";
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    if (!CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        pi = PROCESS_INFORMATION{};
+    }
+    return pi;
+}
+
+void stop_process(PROCESS_INFORMATION& pi) {
+    if (pi.hProcess) {
+        TerminateProcess(pi.hProcess, 0);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        pi = PROCESS_INFORMATION{};
+    }
+}
+
+std::string format_mmss(int total_sec) {
+    const int m = total_sec / 60;
+    const int s = total_sec % 60;
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", m, s);
+    return std::string(buf);
 }
 #endif
 
@@ -315,10 +370,28 @@ bool play_video_in_terminal(const std::string& url,
     out_status = "In-terminal video player currently requires Windows yt-dlp + ffmpeg.";
     return false;
 #else
-    const std::string stream_url = resolve_stream_url(url);
-    if (stream_url.empty()) {
-        out_status = "Could not resolve video stream via yt-dlp. Press Ctrl+O for external player.";
+    const ResolvedStreams streams = resolve_streams(url);
+    if (streams.video_url.empty() && streams.audio_url.empty()) {
+        out_status = "Could not resolve media stream via yt-dlp. Press Ctrl+O for external player.";
         return false;
+    }
+
+    // Launch audio playback in the background via ffplay (no visible window).
+    PROCESS_INFORMATION audio_pi = spawn_audio_player(streams.audio_url);
+    const bool has_audio = (audio_pi.hProcess != nullptr);
+
+    // Audio-only stream fallback
+    if (streams.video_url.empty()) {
+        write_stdout_fast("\x1b[2J\x1b[?25l\x1b[H\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS AUDIO PLAYER  |  q/Esc: Stop  \x1b[0m\r\n");
+        while (WaitForSingleObject(audio_pi.hProcess, 100) == WAIT_TIMEOUT) {
+            if (_kbhit()) {
+                const int ch = _getch();
+                if (ch == 'q' || ch == 'Q' || ch == 27 || ch == 3) break;
+            }
+        }
+        stop_process(audio_pi);
+        out_status = "Audio playback stopped";
+        return true;
     }
 
     auto proto = igris::graphics::resolve_protocol(requested_proto);
@@ -328,14 +401,41 @@ bool play_video_in_terminal(const std::string& url,
     const int vh = pixel_mode ? std::max(120, std::min(360, (term_rows - 2) * 8)) : std::max(16, (term_rows - 2) * 2);
     const int fps = pixel_mode ? 10 : 12;
     const auto frame_period = std::chrono::microseconds(1000000 / fps);
-    const std::string safe_stream = sanitize_url_for_cmd(stream_url);
-    const std::string cmd =
+    const std::string safe_stream = sanitize_url_for_cmd(streams.video_url);
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE h_vread = nullptr;
+    HANDLE h_vwrite = nullptr;
+    if (!CreatePipe(&h_vread, &h_vwrite, &sa, 0)) {
+        stop_process(audio_pi);
+        out_status = "Failed to create ffmpeg video pipe.";
+        return false;
+    }
+    SetHandleInformation(h_vread, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA vsi{};
+    vsi.cb = sizeof(vsi);
+    vsi.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    vsi.wShowWindow = SW_HIDE;
+    vsi.hStdOutput = h_vwrite;
+    vsi.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+    PROCESS_INFORMATION vpi{};
+    std::string vcmd =
         "ffmpeg -loglevel quiet -i \"" + safe_stream + "\" -vf \"scale=" +
         std::to_string(w) + ":" + std::to_string(vh) +
         ":flags=fast_bilinear\" -r " + std::to_string(fps) + " -f rawvideo -pix_fmt rgb24 -";
+    std::vector<char> mutable_vcmd(vcmd.begin(), vcmd.end());
+    mutable_vcmd.push_back('\0');
 
-    FILE* pipe = _popen(cmd.c_str(), "rb");
-    if (!pipe) {
+    const BOOL vok = CreateProcessA(nullptr, mutable_vcmd.data(), nullptr, nullptr, TRUE,
+                                    CREATE_NO_WINDOW, nullptr, nullptr, &vsi, &vpi);
+    CloseHandle(h_vwrite);
+    if (!vok) {
+        CloseHandle(h_vread);
+        stop_process(audio_pi);
         out_status = "Failed to launch ffmpeg video stream.";
         return false;
     }
@@ -348,13 +448,28 @@ bool play_video_in_terminal(const std::string& url,
     write_stdout_fast("\x1b[2J\x1b[?25l");
     int frames_played = 0;
     bool paused = false;
-    auto next_frame_at = std::chrono::steady_clock::now();
+    const auto start_at = std::chrono::steady_clock::now();
+    auto next_frame_at = start_at;
+
+    auto read_exact = [&](unsigned char* dst, std::size_t need) -> bool {
+        std::size_t total = 0;
+        while (total < need) {
+            DWORD got = 0;
+            if (!ReadFile(h_vread, dst + total, static_cast<DWORD>(need - total), &got, nullptr) || got == 0) {
+                return false;
+            }
+            total += got;
+        }
+        return true;
+    };
 
     while (true) {
         while (_kbhit()) {
             const int ch = _getch();
             if (ch == 'q' || ch == 'Q' || ch == 27 || ch == 3) {
-                _pclose(pipe);
+                stop_process(audio_pi);
+                stop_process(vpi);
+                CloseHandle(h_vread);
                 out_status = "Stopped playback (" + std::to_string(frames_played) + " frames)";
                 return frames_played > 0;
             }
@@ -373,8 +488,10 @@ bool play_video_in_terminal(const std::string& url,
             continue;
         }
 
-        const std::size_t got = std::fread(frame.data(), 1, frame_bytes, pipe);
-        if (got < frame_bytes) break;
+        if (!read_exact(frame.data(), frame_bytes)) break;
+
+        const int elapsed_sec = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_at).count());
 
         ansi.clear();
         ansi.append("\x1b[?2026h\x1b[H", 11);
@@ -382,7 +499,9 @@ bool play_video_in_terminal(const std::string& url,
         ansi.append(igris::graphics::encode_frame_rgb24(fb, proto));
         ansi.append("\r\n\x1b[48;2;185;42;56m\x1b[1;38;2;255;255;255m IGRIS PLAYER [");
         ansi.append(igris::graphics::protocol_name(proto));
-        ansi.append("]  |  Space: Pause  m: Mode  q/Esc: Quit  \x1b[0m\x1b[K\x1b[?2026l");
+        ansi.append(has_audio ? " | SND ON]  " : " | NO SND]  ");
+        ansi.append(format_mmss(elapsed_sec));
+        ansi.append("  |  Space: Pause  m: Mode  q/Esc: Quit  \x1b[0m\x1b[K\x1b[?2026l");
         write_stdout_fast(ansi);
         ++frames_played;
 
@@ -395,7 +514,9 @@ bool play_video_in_terminal(const std::string& url,
         }
     }
 
-    _pclose(pipe);
+    stop_process(audio_pi);
+    stop_process(vpi);
+    CloseHandle(h_vread);
     if (frames_played == 0) {
         out_status = "No video frames decoded. Press Ctrl+O to open externally.";
         return false;
