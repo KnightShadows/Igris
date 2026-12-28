@@ -48,19 +48,45 @@ std::string first_positional(int argc, char** argv, int start = 2) {
     return "";
 }
 
-std::string resolve_package_id(const std::string& query, std::string& out_name, std::string& out_err) {
+std::string lookup_alias(const std::string& q) {
+    std::string k = q;
+    for (char& c : k) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (k == "vscode" || k == "code") return "Microsoft.VisualStudioCode";
+    if (k == "choco" || k == "chocolatey") return "Chocolatey.Chocolatey";
+    if (k == "rust" || k == "rustup" || k == "cargo") return "Rustlang.Rustup";
+    if (k == "git") return "Git.Git";
+    if (k == "node" || k == "nodejs") return "OpenJS.NodeJS.LTS";
+    if (k == "bun") return "Oven-sh.Bun";
+    if (k == "uv") return "astral-sh.uv";
+    if (k == "7zip" || k == "7z") return "7zip.7zip";
+    if (k == "vlc") return "VideoLAN.VLC";
+    if (k == "firefox") return "Mozilla.Firefox";
+    if (k == "chrome") return "Google.Chrome";
+    if (k == "ffmpeg") return "Gyan.FFmpeg";
+    return "";
+}
+
+std::string resolve_package_id(const std::string& query, std::string& out_name, std::string& out_err, bool& out_ambiguous) {
     out_err.clear();
+    out_ambiguous = false;
     out_name = query;
-    // Exact WinGet ID format already provided (contains '.')
+
+    // 1. Exact WinGet ID format already provided (contains '.')
     if (query.find('.') != std::string::npos && query.find(' ') == std::string::npos) {
         return query;
     }
+    // 2. Well-known shorthand aliases (prevents installing wrong fuzzy matches)
+    const std::string alias = lookup_alias(query);
+    if (!alias.empty()) {
+        out_name = alias;
+        return alias;
+    }
+
     const auto matches = winget_search(query, out_err);
     if (matches.empty()) {
         if (out_err.empty()) out_err = "No WinGet package found for '" + query + "'.";
         return "";
     }
-    // Prefer exact case-insensitive match on ID or Name
     auto eq_ci = [](const std::string& a, const std::string& b) {
         if (a.size() != b.size()) return false;
         for (std::size_t i = 0; i < a.size(); ++i) {
@@ -79,8 +105,14 @@ std::string resolve_package_id(const std::string& query, std::string& out_name, 
         out_name = matches.front().name;
         return matches.front().id;
     }
-    out_name = matches.front().name;
-    return matches.front().id;
+    // Refuse to silently install a random fuzzy match — show clear choices instead!
+    out_ambiguous = true;
+    std::string msg = "Multiple packages match '" + query + "'. Specify an exact ID:\n";
+    for (std::size_t i = 0; i < matches.size() && i < 10; ++i) {
+        msg += "  igris install " + matches[i].id + "   (" + matches[i].name + " " + matches[i].version + ")\n";
+    }
+    out_err = msg;
+    return "";
 }
 
 void print_entries(const std::vector<WingetEntry>& entries, bool json, bool show_avail) {
@@ -199,9 +231,24 @@ int cmd_pm_search(int argc, char** argv) {
 }
 
 int cmd_install(int argc, char** argv) {
-    const std::string query = first_positional(argc, argv);
+    std::string query;
+    std::string version;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--id" && i + 1 < argc) {
+            query = argv[++i];
+        } else if (a == "--version" && i + 1 < argc) {
+            version = argv[++i];
+        } else if (a == "-e" || a == "--exact" || a == "-q" || a == "--quiet" || a == "--allow-script") {
+            // handled below
+        } else if (a == "--sha256" || a == "--name" || a == "--dir") {
+            ++i;
+        } else if (query.empty() && !a.empty() && a.front() != '-') {
+            query = a;
+        }
+    }
     if (query.empty()) {
-        std::cerr << "Usage: igris install <package|id|url|file> [--version ver] [--sha256 hex] [--allow-script] [--quiet]\n";
+        std::cerr << "Usage: igris install <package|id|url|file> [--id <id>] [--version ver] [--sha256 hex] [--allow-script] [--quiet]\n";
         return 1;
     }
     // Seamlessly route URLs and direct installer files (.exe/.msi/.zip/.ps1) to install-file.
@@ -210,10 +257,6 @@ int cmd_install(int argc, char** argv) {
     if (is_url || kind == "exe" || kind == "msi" || kind == "zip" || kind == "ps1") {
         return cmd_install_file(argc, argv);
     }
-    std::string version;
-    for (int i = 2; i < argc - 1; ++i) {
-        if (std::string(argv[i]) == "--version") version = argv[i + 1];
-    }
     const bool quiet = has_flag(argc, argv, "-q", "--quiet");
 
     PackageDB db;
@@ -221,8 +264,13 @@ int cmd_install(int argc, char** argv) {
 
     std::string resolved_name;
     std::string err;
-    std::string pkg_id = resolve_package_id(query, resolved_name, err);
+    bool ambiguous = false;
+    std::string pkg_id = resolve_package_id(query, resolved_name, err, ambiguous);
     std::string winning_source = "winget";
+    if (pkg_id.empty() && ambiguous) {
+        std::cerr << err;
+        return 1;
+    }
     if (pkg_id.empty()) {
         // Auto-fallback to Scoop or Chocolatey if installed
         if (scoop_available()) {
@@ -269,10 +317,18 @@ int cmd_install(int argc, char** argv) {
     const auto pr = (winning_source == "scoop")
                         ? scoop_install(pkg_id)
                         : ((winning_source == "choco") ? choco_install(pkg_id) : winget_install(pkg_id, version));
-    db.record_history(pkg_id, "install:" + winning_source, pr.exit_code, strip_ansi(pr.stdout_text), strip_ansi(pr.stderr_text));
-    if (!pr.launched || pr.exit_code != 0) {
+    const std::string clean_out = strip_ansi(pr.stdout_text);
+    const std::string clean_err = strip_ansi(pr.stderr_text);
+    // WinGet exit -1978335189 (0x8A15002B) = already installed and no newer version available.
+    const bool already_up_to_date =
+        (winning_source == "winget" &&
+         (pr.exit_code == -1978335189 ||
+          clean_out.find("No available upgrade found") != std::string::npos));
+    db.record_history(pkg_id, "install:" + winning_source, already_up_to_date ? 0 : pr.exit_code, clean_out, clean_err);
+    if (!already_up_to_date && (!pr.launched || pr.exit_code != 0)) {
         std::cerr << "  [FAIL] Installation failed (exit " << pr.exit_code << ")\n";
         if (!pr.error.empty()) std::cerr << "  " << pr.error << "\n";
+        if (!clean_out.empty()) std::cerr << clean_out << "\n";
         return 1;
     }
 
@@ -293,7 +349,9 @@ int cmd_install(int argc, char** argv) {
     }
 
     if (!quiet) {
-        std::cout << "  [OK] Installed and verified\n"
+        std::cout << (already_up_to_date
+                          ? "  [OK] Already installed and up to date\n"
+                          : "  [OK] Installed and verified\n")
                   << "  [OK] Registered in IGRIS database (" << db.path() << ")\n\n"
                   << "Completed successfully in " << std::fixed << std::setprecision(1)
                   << (pr.elapsed_ms / 1000.0) << "s.\n";
@@ -317,7 +375,8 @@ int cmd_uninstall(int argc, char** argv) {
         resolved_name = existing.name;
         src = existing.source;
     } else {
-        pkg_id = resolve_package_id(query, resolved_name, err);
+        bool amb = false;
+        pkg_id = resolve_package_id(query, resolved_name, err, amb);
     }
     if (pkg_id.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -354,7 +413,8 @@ int cmd_upgrade(int argc, char** argv) {
         return 1;
     }
     std::string resolved_name, err;
-    const std::string pkg_id = resolve_package_id(query, resolved_name, err);
+    bool amb = false;
+    const std::string pkg_id = resolve_package_id(query, resolved_name, err, amb);
     if (pkg_id.empty()) {
         std::cerr << "Error: " << err << "\n";
         return 1;
@@ -396,7 +456,8 @@ int cmd_info(int argc, char** argv) {
         return 1;
     }
     std::string resolved_name, err;
-    const std::string pkg_id = resolve_package_id(query, resolved_name, err);
+    bool amb = false;
+    const std::string pkg_id = resolve_package_id(query, resolved_name, err, amb);
     if (pkg_id.empty()) {
         std::cerr << "Error: " << err << "\n";
         return 1;
