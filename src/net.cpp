@@ -75,7 +75,7 @@ const std::array<std::string_view, 20>& blocked_domains() {
 HINTERNET get_shared_session() {
     static HINTERNET session = []() -> HINTERNET {
         HINTERNET h = WinHttpOpen(
-            L"IGRIS/2.1.1 (+https://github.com/KnightShadows/Igris)",
+            L"IGRIS/2.1.3 (+https://github.com/KnightShadows/Igris)",
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,
@@ -272,7 +272,7 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // auto gzip/deflate/br
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(opts.timeout_ms));
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "IGRIS/2.1.1 (+https://github.com/KnightShadows/Igris)");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "IGRIS/2.1.3 (+https://github.com/KnightShadows/Igris)");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
