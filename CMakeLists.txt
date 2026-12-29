@@ -48,6 +48,8 @@ add_library(igris_core STATIC
     src/pm/profiles.cpp
     src/pm/sys.cpp
     src/pm/toolchains.cpp
+    src/pm/image.cpp
+    src/pm/media.cpp
     src/pm/mcp.cpp
     src/pm/cli.cpp
 )

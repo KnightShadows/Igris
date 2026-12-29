@@ -148,7 +148,56 @@ igris fetch -f https://example.com/404
 
 # Memory-safe SHA-256 file hash
 igris hash path\to\file.exe
+
+# Search & download images, PDFs, and videos
+igris image search red panda --limit 5
+igris image download "red panda" --limit 5 --out images
+igris pdf search "neural networks" --limit 3
+igris pdf download "neural networks" --limit 3 --out pdfs
+igris pdf download https://example.com/book.pdf --out pdfs
+igris video download https://example.com/clip.mp4 --out videos
+igris video download "https://youtube.com/watch?v=..." --out videos
+igris video download "https://youtube.com/watch?v=..." --audio --out music
+
+# Built-in MCP server for AI agents (Claude Code, Antigravity, Cursor, etc.)
+igris mcp
 ```
+
+---
+
+## Complete Command Reference
+
+| Command | Description |
+|---|---|
+| `igris search <query> [--json] [--online]` | Search WinGet, Scoop, Chocolatey & GitHub |
+| `igris sources` | Show detected package managers & sources |
+| `igris install <pkg\|id\|url\|file> [opts]` | Install & track package, URL, or local installer |
+| `igris install-file <path\|url> [opts]` | Install `.exe`/`.msi`/`.zip`/`.ps1` with SHA-256 & Zip-Slip guard |
+| `igris uninstall <pkg\|id>` | Uninstall package (preserves shared runtimes) |
+| `igris upgrade <pkg\|id> \| --all` | Upgrade one or all packages |
+| `igris list [--igris-only] [--json]` | List installed packages |
+| `igris info <pkg\|id>` | Show package metadata |
+| `igris outdated [--json]` | List available upgrades |
+| `igris sync` | Sync SQLite DB with installed WinGet packages |
+| `igris deps <check\|tree\|why\|reverse\|cleanup>` | Inspect shared runtimes & reference counts |
+| `igris env <path\|doctor\|clean\|get\|add-path>` | Inspect & safely manage Windows `PATH`/env |
+| `igris sys <info\|disk\|ports\|ps\|kill\|services\|startup\|fw\|ip\|clean>` | Fast Windows system utilities |
+| `igris db <backup [file]\|restore <file>>` | Atomic WAL-safe DB backup & restore |
+| `igris profile <list\|create\|add\|remove\|show\|install\|export\|import\|delete>` | Manage reproducible JSON profiles |
+| `igris history [--json]` | Show installation & operation history |
+| `igris doctor` | System, WinGet, Rust core, DB & runtime healthcheck |
+| `igris hash <file>` | Streaming SHA-256 via `igris-safe` |
+| `igris fetch <url> [opts] \| --urls file.txt` | Fast streaming HTTP/HTTPS client (HTTP/2 + resume) |
+| `igris web <query>` | DuckDuckGo Instant Answer lookup |
+| `igris image <search\|download> <query> [--limit N] [--out dir] [--json]` | Search & download images (Wikimedia Commons + Openverse) |
+| `igris pdf <search\|download> <query\|url> [--limit N] [--out dir] [--json]` | Search & download PDFs (Wikimedia Commons + arXiv) |
+| `igris video <search\|download> <query\|url> [--limit N] [--out dir] [--audio]` | Download videos (direct streaming or `yt-dlp`) |
+| `igris git <args...>` | Run Git commands through IGRIS |
+| `igris js\|npm\|py\|pip\|uv\|cpp\|beru\|rs\|cargo <args...>` | Fastest ecosystem runner (`bun`/`uv`/`beru`/`cargo`) |
+| `igris new <cpp\|rs\|py\|js> <name>` | Scaffold a new project |
+| `igris completions <pwsh\|bash\|zsh\|fish>` | Print shell tab-completion script |
+| `igris mcp` | Run as stdio JSON-RPC 2.0 MCP server for AI agents |
+| `igris self-update` | Download & apply the latest IGRIS release |
 
 ---
 

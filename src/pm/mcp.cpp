@@ -558,7 +558,7 @@ int cmd_mcp(int argc, char** argv) {
             const std::string res =
                 "{\"protocolVersion\":\"2024-11-05\","
                 "\"capabilities\":{\"tools\":{}},"
-                "\"serverInfo\":{\"name\":\"igris\",\"version\":\"2.1.3\"}}";
+                "\"serverInfo\":{\"name\":\"igris\",\"version\":\"2.2.0\"}}";
             write_rpc_result(id_raw, res);
             continue;
         }

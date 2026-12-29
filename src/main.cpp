@@ -2,8 +2,10 @@
 #include "pm/cli.hpp"
 #include "pm/db.hpp"
 #include "pm/env.hpp"
+#include "pm/image.hpp"
 #include "pm/installer.hpp"
 #include "pm/mcp.hpp"
+#include "pm/media.hpp"
 #include "pm/process.hpp"
 #include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
@@ -26,7 +28,7 @@
 namespace {
 
 void print_usage() {
-    std::cout << "IGRIS v2.1.3 - Intelligent Windows Package & Dependency Manager\n"
+    std::cout << "IGRIS v2.2.0 - Intelligent Windows Package & Dependency Manager\n"
               << "One system. Every dependency. Complete control.\n\n"
               << "Usage:\n"
               << "  igris search <query> [--json]          Search WinGet, Scoop, Choco & GitHub (--online)\n"
@@ -56,6 +58,9 @@ void print_usage() {
               << "  igris new <cpp|rs|py|js> <name>        Scaffold a new project via beru/cargo/uv/bun\n"
               << "  igris completions <pwsh|bash|zsh|fish> Print shell tab-completion script\n"
               << "  igris web <query>                      Quick DuckDuckGo Instant Answer lookup\n"
+              << "  igris image <search|download> <query>  Search & download images (--limit N --out dir)\n"
+              << "  igris pdf <search|download> <q|url>    Search & download PDFs (Commons + arXiv)\n"
+              << "  igris video <search|download> <q|url>  Search & download videos (direct or yt-dlp)\n"
               << "  igris self-update                      Download & apply latest IGRIS release\n"
               << "  igris mcp                              Run as stdio MCP server for AI agents\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (--urls file.txt for parallel)\n"
@@ -407,7 +412,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "version" || cmd == "-v" || cmd == "--version") {
-            std::cout << "IGRIS v2.1.3 (One system. Every dependency. Complete control.)\n";
+            std::cout << "IGRIS v2.2.0 (One system. Every dependency. Complete control.)\n";
             return 0;
         }
         if (cmd == "search") return igris::pm::cmd_pm_search(argc, argv);
@@ -571,6 +576,9 @@ int main(int argc, char** argv) {
             if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
             return pr.exit_code;
         }
+        if (cmd == "image") return igris::pm::cmd_image(argc, argv);
+        if (cmd == "pdf") return igris::pm::cmd_pdf(argc, argv);
+        if (cmd == "video") return igris::pm::cmd_video(argc, argv);
         if (cmd == "mcp") return igris::pm::cmd_mcp(argc, argv);
         if (cmd == "fetch") return cmd_fetch(argc, argv);
         if (cmd == "web") {
