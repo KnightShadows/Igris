@@ -18,6 +18,9 @@ struct ProcessResult {
 // Properly quote a single Windows command-line argument (CreateProcess rules).
 std::string quote_win_arg(const std::string& arg);
 
+// Escape cmd.exe metacharacters (^, &, |, <, >, (, ), %, !) for safe cmd.exe /C calls.
+std::string escape_cmd_arg(const std::string& arg);
+
 // Execute an executable directly without a shell wrapper.
 ProcessResult run_process(const std::string& executable,
                           const std::vector<std::string>& args,

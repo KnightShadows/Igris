@@ -20,11 +20,26 @@ std::string trim(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-std::string slice_col(const std::string& line, std::size_t start, std::size_t end) {
+std::size_t utf8_byte_offset(const std::string& s, std::size_t cp_index) {
+    std::size_t cp = 0;
+    std::size_t i = 0;
+    while (i < s.size() && cp < cp_index) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) i += 1;
+        else if ((c & 0xE0) == 0xC0) i += 2;
+        else if ((c & 0xF0) == 0xE0) i += 3;
+        else if ((c & 0xF8) == 0xF0) i += 4;
+        else i += 1;
+        ++cp;
+    }
+    return std::min(i, s.size());
+}
+
+std::string slice_col(const std::string& line, std::size_t start_cp, std::size_t end_cp) {
+    const std::size_t start = utf8_byte_offset(line, start_cp);
     if (start >= line.size()) return "";
-    const std::size_t len = (end == std::string::npos || end > line.size())
-                                ? (line.size() - start)
-                                : (end - start);
+    const std::size_t end = (end_cp == std::string::npos) ? line.size() : utf8_byte_offset(line, end_cp);
+    const std::size_t len = (end > start) ? (end - start) : 0;
     return trim(line.substr(start, len));
 }
 
@@ -95,7 +110,7 @@ std::vector<WingetEntry> parse_winget_table(const std::string& raw_output) {
         const std::string& row = lines[i];
         if (trim(row).empty()) continue;
         // Stop at footer summaries like "5 upgrades available."
-        if (row.size() < col_id) continue;
+        if (utf8_byte_offset(row, col_id) >= row.size()) continue;
 
         WingetEntry e;
         e.name = slice_col(row, 0, col_id);

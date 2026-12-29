@@ -123,6 +123,14 @@ int sys_clean(bool dry_run) {
         std::uintmax_t sz = 0;
         if (entry.is_regular_file(sz_ec)) {
             sz = entry.file_size(sz_ec);
+        } else if (entry.is_directory(sz_ec)) {
+            std::error_code rec_ec;
+            for (const auto& sub_entry : std::filesystem::recursive_directory_iterator(entry.path(), rec_ec)) {
+                std::error_code f_ec;
+                if (sub_entry.is_regular_file(f_ec)) {
+                    sz += sub_entry.file_size(f_ec);
+                }
+            }
         }
         if (dry_run) {
             bytes_freed += sz;
@@ -240,11 +248,13 @@ int cmd_sys(int argc, char** argv) {
             BYTE data[1024]{};
             int count = 0;
             while (true) {
-                DWORD name_len = sizeof(name);
-                DWORD data_len = sizeof(data);
+                DWORD name_len = sizeof(name) - 1;
+                DWORD data_len = sizeof(data) - 1;
                 DWORD type = 0;
                 const LONG rc = RegEnumValueA(hk, idx++, name, &name_len, nullptr, &type, data, &data_len);
                 if (rc != ERROR_SUCCESS) break;
+                name[name_len] = '\0';
+                data[data_len] = '\0';
                 if (type == REG_SZ || type == REG_EXPAND_SZ) {
                     std::cout << "  " << std::setw(26) << std::left << name
                               << reinterpret_cast<const char*>(data) << "\n";

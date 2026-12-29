@@ -60,7 +60,9 @@ int run_tool(const std::string& exe, const std::vector<std::string>& args) {
     const auto r = (exe == "npm" || exe == "pnpm")
                        ? run_process("cmd.exe", [&]() {
                              std::vector<std::string> v = {"/C", exe};
-                             v.insert(v.end(), args.begin(), args.end());
+                             for (const auto& a : args) {
+                                 v.push_back(escape_cmd_arg(a));
+                             }
                              return v;
                          }(), 300000)
                        : run_process(exe, args, 300000);

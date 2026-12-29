@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -64,13 +65,18 @@ std::vector<DetectedRuntime> detect_system_runtimes() {
         out.push_back(std::move(vc));
     }
 
-    // 2. Common developer runtimes
-    out.push_back(probe_cli("dotnet", "dotnet", {"--version"}));
-    out.push_back(probe_cli("python", "python", {"--version"}));
-    out.push_back(probe_cli("node", "node", {"--version"}));
-    out.push_back(probe_cli("java", "java", {"-version"}));
-    out.push_back(probe_cli("git", "git", {"--version"}));
-    out.push_back(probe_cli("ffmpeg", "ffmpeg", {"-version"}));
+    // 2. Probe common developer runtimes concurrently to minimize CLI latency.
+    std::vector<std::future<DetectedRuntime>> futs;
+    futs.reserve(6);
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("dotnet", "dotnet", {"--version"}); }));
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("python", "python", {"--version"}); }));
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("node", "node", {"--version"}); }));
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("java", "java", {"-version"}); }));
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("git", "git", {"--version"}); }));
+    futs.push_back(std::async(std::launch::async, [] { return probe_cli("ffmpeg", "ffmpeg", {"-version"}); }));
+    for (auto& f : futs) {
+        out.push_back(f.get());
+    }
     return out;
 }
 

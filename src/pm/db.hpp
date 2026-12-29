@@ -90,8 +90,9 @@ public:
                         const std::string& error = "");
     std::vector<HistoryRecord> list_history(int limit = 50) const;
 
-    // Integrity check
+    // Integrity check & atomic WAL-safe backup
     bool check_integrity(std::string& out_report) const;
+    bool backup_to(const std::string& dst_path) const;
 
 private:
     bool exec(const char* sql);

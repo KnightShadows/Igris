@@ -5,17 +5,19 @@ REPO="KnightShadows/Igris"
 INSTALL_DIR="${HOME}/.igris/bin"
 
 OS="$(uname -s)"
-case "$OS" in
-  Linux)
+ARCH="$(uname -m)"
+case "${OS}:${ARCH}" in
+  Linux:x86_64|Linux:amd64)
     ASSET="igris-linux-x64.tar.gz"
     SAFE_LIB="libigris_safe.so"
     ;;
-  Darwin)
+  Darwin:arm64|Darwin:aarch64)
     ASSET="igris-macos-arm64.tar.gz"
     SAFE_LIB="libigris_safe.dylib"
     ;;
   *)
-    echo "Unsupported OS: $OS" >&2
+    echo "Unsupported platform/architecture: ${OS} ${ARCH}" >&2
+    echo "Only linux-x64 and macos-arm64 release binaries are published." >&2
     exit 1
     ;;
 esac

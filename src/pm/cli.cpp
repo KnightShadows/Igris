@@ -198,14 +198,25 @@ int cmd_pm_search(int argc, char** argv) {
     }
 
     if (json) {
+        bool first = true;
         std::cout << "[";
-        for (std::size_t i = 0; i < hits.size(); ++i) {
-            if (i > 0) std::cout << ",";
-            std::cout << "{\"source\":\"" << json_esc(hits[i].source)
-                      << "\",\"name\":\"" << json_esc(hits[i].name)
-                      << "\",\"id\":\"" << json_esc(hits[i].id)
-                      << "\",\"version\":\"" << json_esc(hits[i].version)
-                      << "\",\"url\":\"" << json_esc(hits[i].extra) << "\"}";
+        for (const auto& e : entries) {
+            if (!first) std::cout << ",";
+            first = false;
+            std::cout << "{\"source\":\"" << json_esc(e.source.empty() ? "winget" : e.source)
+                      << "\",\"name\":\"" << json_esc(e.name)
+                      << "\",\"id\":\"" << json_esc(e.id)
+                      << "\",\"version\":\"" << json_esc(e.version)
+                      << "\",\"url\":\"\"}";
+        }
+        for (const auto& h : hits) {
+            if (!first) std::cout << ",";
+            first = false;
+            std::cout << "{\"source\":\"" << json_esc(h.source)
+                      << "\",\"name\":\"" << json_esc(h.name)
+                      << "\",\"id\":\"" << json_esc(h.id)
+                      << "\",\"version\":\"" << json_esc(h.version)
+                      << "\",\"url\":\"" << json_esc(h.extra) << "\"}";
         }
         std::cout << "]\n";
         return 0;
@@ -242,6 +253,10 @@ int cmd_install(int argc, char** argv) {
         } else if (a == "-e" || a == "--exact" || a == "-q" || a == "--quiet" || a == "--allow-script") {
             // handled below
         } else if (a == "--sha256" || a == "--name" || a == "--dir") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for " << a << "\n";
+                return 1;
+            }
             ++i;
         } else if (query.empty() && !a.empty() && a.front() != '-') {
             query = a;
@@ -251,11 +266,21 @@ int cmd_install(int argc, char** argv) {
         std::cerr << "Usage: igris install <package|id|url|file> [--id <id>] [--version ver] [--sha256 hex] [--allow-script] [--quiet]\n";
         return 1;
     }
-    // Seamlessly route URLs and direct installer files (.exe/.msi/.zip/.ps1) to install-file.
+    // Seamlessly route URLs and direct installer files (.exe/.msi/.zip/.ps1) to install-file,
+    // filtering out winget-only flags so cmd_install_file does not reject them.
     const bool is_url = (query.rfind("http://", 0) == 0 || query.rfind("https://", 0) == 0);
     const std::string kind = igris::safe::detect_installer(query);
     if (is_url || kind == "exe" || kind == "msi" || kind == "zip" || kind == "ps1") {
-        return cmd_install_file(argc, argv);
+        std::vector<char*> fwd;
+        fwd.push_back(argv[0]);
+        fwd.push_back(argv[1]);
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "-e" || a == "--exact" || a == "-q" || a == "--quiet") continue;
+            if ((a == "--id" || a == "--version") && i + 1 < argc) { ++i; continue; }
+            fwd.push_back(argv[i]);
+        }
+        return cmd_install_file(static_cast<int>(fwd.size()), fwd.data());
     }
     const bool quiet = has_flag(argc, argv, "-q", "--quiet");
 
@@ -381,6 +406,16 @@ int cmd_uninstall(int argc, char** argv) {
     if (pkg_id.empty()) {
         std::cerr << "Error: " << err << "\n";
         return 1;
+    }
+
+    if (src == "url" || src == "local") {
+        db.remove_package(pkg_id);
+        db.record_history(pkg_id, "uninstall:" + src, 0, "removed from DB", "");
+        std::cout << "  [OK] Unregistered " << pkg_id << " from IGRIS database.\n";
+        if (!existing.install_location.empty()) {
+            std::cout << "  Note: remove files manually if still present at: " << existing.install_location << "\n";
+        }
+        return 0;
     }
 
     std::cout << "Uninstalling " << pkg_id << " (via " << src << ")...\n";

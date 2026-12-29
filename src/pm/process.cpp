@@ -56,6 +56,20 @@ std::string quote_win_arg(const std::string& arg) {
     return out;
 }
 
+std::string escape_cmd_arg(const std::string& arg) {
+    std::string out;
+    out.reserve(arg.size() * 2);
+    for (char c : arg) {
+        if (c == '\r' || c == '\n') continue;
+        if (c == '^' || c == '&' || c == '|' || c == '<' || c == '>' ||
+            c == '(' || c == ')' || c == '!' || c == '%') {
+            out.push_back('^');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
 std::string strip_ansi(const std::string& input) {
     std::string out;
     out.reserve(input.size());
@@ -257,11 +271,14 @@ ProcessResult run_process(const std::string& executable,
 
     auto drain_pipe = [&](HANDLE h, std::string& dst) {
         DWORD avail = 0;
-        while (dst.size() < kMaxCapture && PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+        while (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
             const DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(avail, buf.size()));
             DWORD got = 0;
             if (!ReadFile(h, buf.data(), to_read, &got, nullptr) || got == 0) break;
-            dst.append(buf.data(), got);
+            if (dst.size() < kMaxCapture) {
+                const std::size_t take = std::min<std::size_t>(got, kMaxCapture - dst.size());
+                dst.append(buf.data(), take);
+            }
         }
     };
 

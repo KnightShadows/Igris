@@ -22,8 +22,18 @@ namespace igris::pm {
 
 namespace {
 
+std::string expand_env_path(const std::string& item) {
+#ifdef _WIN32
+    char expanded[4096]{};
+    const DWORD n = ExpandEnvironmentStringsA(item.c_str(), expanded, sizeof(expanded));
+    return (n > 0 && n < sizeof(expanded)) ? std::string(expanded) : item;
+#else
+    return item;
+#endif
+}
+
 std::string norm_key(const std::string& s) {
-    std::string out = s;
+    std::string out = expand_env_path(s);
     while (!out.empty() && (out.back() == '\\' || out.back() == '/' || out.back() == ' ')) out.pop_back();
     for (char& c : out) {
         if (c == '/') c = '\\';
@@ -173,6 +183,10 @@ int cmd_env(int argc, char** argv) {
         return 1;
 #else
         const std::string dir = argv[3];
+        if (dir.find(';') != std::string::npos) {
+            std::cerr << "Error: directory path must not contain ';'\n";
+            return 1;
+        }
         bool dry_run = false;
         for (int i = 4; i < argc; ++i) {
             if (std::string(argv[i]) == "--dry-run") dry_run = true;

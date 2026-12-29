@@ -136,24 +136,9 @@ std::string normalize_url(std::string_view input) {
     std::string s = trim_sv(input);
     if (s.empty()) return s;
     if (starts_with_ci(s, "http://") || starts_with_ci(s, "https://") || starts_with_ci(s, "igris://")) {
-        // Bare logged-out youtube.com homepage has an empty feed; load trending videos instead.
-        std::string low = s;
-        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (low == "https://youtube.com" || low == "https://youtube.com/" ||
-            low == "https://www.youtube.com" || low == "https://www.youtube.com/" ||
-            low == "http://youtube.com" || low == "http://youtube.com/" ||
-            low == "http://www.youtube.com" || low == "http://www.youtube.com/") {
-            return "https://www.youtube.com/results?search_query=trending";
-        }
         return s;
     }
     if (starts_with_ci(s, "localhost")) return "http://" + s;
-    std::string low = s;
-    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (low == "youtube.com" || low == "youtube.com/" ||
-        low == "www.youtube.com" || low == "www.youtube.com/") {
-        return "https://www.youtube.com/results?search_query=trending";
-    }
     return "https://" + s;
 }
 
@@ -161,9 +146,20 @@ std::string extract_host(std::string_view url) {
     const std::string u = normalize_url(url);
     const auto scheme_end = u.find("://");
     const std::size_t start = (scheme_end == std::string::npos) ? 0 : (scheme_end + 3);
-    std::size_t end = u.find_first_of("/:?#", start);
-    if (end == std::string::npos) end = u.size();
-    std::string host = u.substr(start, end - start);
+    const std::size_t auth_end = u.find_first_of("/?#", start);
+    const std::string authority = (auth_end == std::string::npos)
+                                      ? u.substr(start)
+                                      : u.substr(start, auth_end - start);
+    const auto at = authority.rfind('@');
+    const std::string host_port = (at == std::string::npos) ? authority : authority.substr(at + 1);
+    std::string host;
+    if (!host_port.empty() && host_port.front() == '[') {
+        const auto close = host_port.find(']');
+        host = (close == std::string::npos) ? host_port : host_port.substr(0, close + 1);
+    } else {
+        const auto colon = host_port.find(':');
+        host = (colon == std::string::npos) ? host_port : host_port.substr(0, colon);
+    }
     for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return host;
 }
@@ -177,6 +173,10 @@ std::string resolve_url(std::string_view base_url, std::string_view href) {
     }
     if (h.front() == '#' || starts_with_ci(h, "javascript:") || starts_with_ci(h, "mailto:")) return "";
     const std::string b(base_url);
+    if (h.front() == '?') {
+        const auto q = b.find_first_of("?#");
+        return ((q == std::string::npos) ? b : b.substr(0, q)) + h;
+    }
     const auto scheme_end = b.find("://");
     if (scheme_end == std::string::npos) return h;
     const auto path_start = b.find('/', scheme_end + 3);
@@ -225,15 +225,30 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     struct CurlCtx {
         HttpResponse* resp = nullptr;
         std::size_t max_bytes = 4 * 1024 * 1024;
-    } ctx{&resp, opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024)};
+        const std::function<bool(const char*, std::size_t)>* on_chunk = nullptr;
+        bool aborted = false;
+    } ctx{&resp, opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024),
+          opts.on_chunk ? &opts.on_chunk : nullptr, false};
 
     auto write_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
         const std::size_t total = size * nmemb;
         auto* c = static_cast<CurlCtx*>(userdata);
-        if (c->resp->body.size() >= c->max_bytes) return 0;
-        const std::size_t take = std::min(total, c->max_bytes - c->resp->body.size());
-        c->resp->body.append(ptr, take);
-        return take;
+        if (c->on_chunk) {
+            if (c->resp->bytes_received >= c->max_bytes) return total;
+            const std::size_t take = std::min(total, c->max_bytes - c->resp->bytes_received);
+            if (!(*c->on_chunk)(ptr, take)) {
+                c->aborted = true;
+                return 0;
+            }
+            c->resp->bytes_received += take;
+            return total;
+        }
+        if (c->resp->body.size() < c->max_bytes) {
+            const std::size_t take = std::min(total, c->max_bytes - c->resp->body.size());
+            c->resp->body.append(ptr, take);
+            c->resp->bytes_received = c->resp->body.size();
+        }
+        return total;
     };
 
     auto header_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
@@ -344,9 +359,18 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
     WinHttpSetTimeouts(req, opts.timeout_ms, opts.timeout_ms, opts.timeout_ms, opts.timeout_ms);
-    std::wstring hdrs =
-        L"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
-        L"Accept-Language: en-US,en;q=0.9\r\n";
+    bool has_accept = false;
+    for (const auto& h : opts.extra_headers) {
+        if (starts_with_ci(h, "Accept:")) {
+            has_accept = true;
+            break;
+        }
+    }
+    std::wstring hdrs;
+    if (!has_accept) {
+        hdrs += L"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n";
+    }
+    hdrs += L"Accept-Language: en-US,en;q=0.9\r\n";
     if (!opts.cookie_header.empty()) {
         hdrs += L"Cookie: " + utf8_to_wide(opts.cookie_header) + L"\r\n";
     }
@@ -441,14 +465,25 @@ HttpResponse http_request(const std::string& raw_url, const HttpRequestOptions& 
     }
 
     const std::size_t max_body = opts.max_body_bytes > 0 ? opts.max_body_bytes : (4 * 1024 * 1024);
-    resp.body.reserve(std::min<std::size_t>(max_body, 64 * 1024));
+    if (!opts.on_chunk) {
+        resp.body.reserve(std::min<std::size_t>(max_body, 64 * 1024));
+    }
     std::vector<char> chunk(64 * 1024);
-    while (resp.body.size() < max_body) {
+    while (resp.bytes_received < max_body) {
         DWORD downloaded = 0;
         if (!WinHttpReadData(req, chunk.data(), static_cast<DWORD>(chunk.size()), &downloaded) || downloaded == 0) {
             break;
         }
-        resp.body.append(chunk.data(), downloaded);
+        const std::size_t take = std::min<std::size_t>(downloaded, max_body - resp.bytes_received);
+        if (opts.on_chunk) {
+            if (!opts.on_chunk(chunk.data(), take)) {
+                resp.error = "Download aborted by output handler";
+                break;
+            }
+        } else {
+            resp.body.append(chunk.data(), take);
+        }
+        resp.bytes_received += take;
     }
 
     WinHttpCloseHandle(req);

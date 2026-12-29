@@ -16,7 +16,7 @@ pub fn validate_url(url: &str) -> bool {
         return false;
     }
     for b in trimmed.bytes() {
-        if b < 0x20 || b == 0x7f || b == b'"' || b == b'`' || b == b'<' || b == b'>' {
+        if b <= 0x20 || b == 0x7f || b == b'"' || b == b'`' || b == b'<' || b == b'>' {
             return false;
         }
     }
@@ -25,7 +25,21 @@ pub fn validate_url(url: &str) -> bool {
     } else {
         &trimmed[7..]
     };
-    !after_scheme.is_empty() && !after_scheme.starts_with('/') && !after_scheme.starts_with(' ')
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or("");
+    if host_port.starts_with('[') {
+        // IPv6 literal like [::1]:8080
+        host_port.contains(']')
+    } else {
+        !host.is_empty()
+    }
 }
 
 /// Detect installer format from a file path or URL (query/fragment ignored).
@@ -45,7 +59,18 @@ pub fn detect_installer(input: &str) -> &'static str {
         "ps1"
     } else if no_query.ends_with(".msix") || no_query.ends_with(".appx") {
         "msix"
-    } else if no_query.contains('.') && !no_query.contains('/') && !no_query.contains('\\') {
+    } else if no_query.contains('.')
+        && !no_query.contains('/')
+        && !no_query.contains('\\')
+        && !no_query.chars().any(|c| c.is_whitespace())
+        && !matches!(
+            no_query.rsplit('.').next().unwrap_or(""),
+            "tar" | "gz" | "xz" | "bz2" | "7z" | "rar" | "md" | "txt" | "json" | "toml"
+                | "yaml" | "yml" | "xml" | "csv" | "log" | "pdf" | "png" | "jpg" | "jpeg"
+                | "gif" | "svg" | "html" | "css" | "js" | "ts" | "rs" | "cpp" | "hpp"
+                | "c" | "h" | "py" | "sh" | "bat" | "cmd"
+        )
+    {
         "winget"
     } else {
         "unknown"
@@ -58,8 +83,14 @@ pub fn is_safe_archive_path(entry_path: &str) -> bool {
     if entry_path.is_empty() || entry_path.contains('\0') {
         return false;
     }
-    // Reject absolute Unix/Windows paths and UNC paths
-    if entry_path.starts_with('/') || entry_path.starts_with('\\') {
+    if entry_path.bytes().any(|b| b < 0x20) {
+        return false;
+    }
+    // Reject absolute Unix/Windows paths, UNC paths, and leading whitespace
+    if entry_path.starts_with('/')
+        || entry_path.starts_with('\\')
+        || entry_path.starts_with(char::is_whitespace)
+    {
         return false;
     }
     // Reject Windows drive letter prefixes like "C:"
@@ -67,9 +98,18 @@ pub fn is_safe_archive_path(entry_path: &str) -> bool {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return false;
     }
-    // Reject any ".." segment across both '/' and '\' separators
+    // Reject any ".." segment, ADS (':'), or reserved Windows device name
     for part in entry_path.split(['/', '\\']) {
-        if part == ".." {
+        if part == ".." || part.contains(':') {
+            return false;
+        }
+        let stem = part.split('.').next().unwrap_or(part).trim().to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL"
+                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+                | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        ) {
             return false;
         }
     }

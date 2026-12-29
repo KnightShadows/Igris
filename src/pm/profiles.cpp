@@ -43,11 +43,20 @@ std::string profiles_dir() {
     return "profiles";
 }
 
+bool is_valid_profile_name(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    for (unsigned char c : name) {
+        if (!std::isalnum(c) && c != '-' && c != '_' && c != '.') return false;
+    }
+    return true;
+}
+
 std::filesystem::path profile_path(const std::string& name) {
     return std::filesystem::path(profiles_dir()) / (name + ".json");
 }
 
 bool load_profile(const std::string& name, ProfileRecord& out) {
+    if (!is_valid_profile_name(name)) return false;
     std::ifstream in(profile_path(name));
     if (!in) return false;
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -55,31 +64,56 @@ bool load_profile(const std::string& name, ProfileRecord& out) {
 }
 
 bool save_profile(const ProfileRecord& p) {
+    if (!is_valid_profile_name(p.name)) return false;
     std::ofstream out(profile_path(p.name), std::ios::trunc);
     if (!out) return false;
     out << serialize_profile_json(p);
     return static_cast<bool>(out);
 }
 
-std::string extract_json_str(const std::string& json, const std::string& key) {
-    const std::string needle = "\"" + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return "";
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return "";
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) return "";
-    ++pos;
+std::string unescape_json_str(const std::string& json, std::size_t& pos) {
     std::string out;
-    while (pos < json.size() && json[pos] != '"') {
-        if (json[pos] == '\\' && pos + 1 < json.size()) {
-            out.push_back(json[pos + 1]);
-            pos += 2;
+    if (pos >= json.size() || json[pos] != '"') return out;
+    ++pos;
+    while (pos < json.size()) {
+        const char c = json[pos++];
+        if (c == '"') break;
+        if (c == '\\' && pos < json.size()) {
+            const char e = json[pos++];
+            switch (e) {
+                case 'n':  out.push_back('\n'); break;
+                case 'r':  out.push_back('\r'); break;
+                case 't':  out.push_back('\t'); break;
+                case '"':  out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/':  out.push_back('/'); break;
+                default:   out.push_back(e); break;
+            }
         } else {
-            out.push_back(json[pos++]);
+            out.push_back(c);
         }
     }
     return out;
+}
+
+std::string extract_json_str(const std::string& json, const std::string& key) {
+    const std::string needle = "\"" + key + "\"";
+    std::size_t search_from = 0;
+    while (true) {
+        auto pos = json.find(needle, search_from);
+        if (pos == std::string::npos) return "";
+        // Ensure key is followed by optional whitespace and ':'
+        std::size_t after = pos + needle.size();
+        while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+        if (after >= json.size() || json[after] != ':') {
+            search_from = pos + needle.size();
+            continue;
+        }
+        ++after;
+        while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+        if (after >= json.size() || json[after] != '"') return "";
+        return unescape_json_str(json, after);
+    }
 }
 
 } // namespace
@@ -114,11 +148,10 @@ bool parse_profile_json(const std::string& json, ProfileRecord& out) {
             while (i < close) {
                 const auto q1 = json.find('"', i);
                 if (q1 == std::string::npos || q1 >= close) break;
-                const auto q2 = json.find('"', q1 + 1);
-                if (q2 == std::string::npos || q2 > close) break;
-                const std::string pkg = json.substr(q1 + 1, q2 - q1 - 1);
+                std::size_t pos = q1;
+                const std::string pkg = unescape_json_str(json, pos);
                 if (!pkg.empty()) out.packages.push_back(pkg);
-                i = q2 + 1;
+                i = pos;
             }
         }
     }
@@ -148,6 +181,10 @@ int cmd_profile(int argc, char** argv) {
     if (sub == "create" && argc >= 4) {
         ProfileRecord p;
         p.name = argv[3];
+        if (!is_valid_profile_name(p.name)) {
+            std::cerr << "Error: invalid profile name '" << p.name << "' (use only letters, digits, '-', '_', '.')\n";
+            return 1;
+        }
         if (argc >= 5) p.description = argv[4];
         if (!save_profile(p)) {
             std::cerr << "Error: failed to create profile '" << p.name << "'\n";
@@ -220,16 +257,23 @@ int cmd_profile(int argc, char** argv) {
         }
         std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         ProfileRecord p;
-        if (!parse_profile_json(text, p)) {
-            std::cerr << "Error: invalid profile JSON: " << argv[3] << "\n";
+        if (!parse_profile_json(text, p) || !is_valid_profile_name(p.name)) {
+            std::cerr << "Error: invalid profile JSON or name: " << argv[3] << "\n";
             return 1;
         }
-        save_profile(p);
+        if (!save_profile(p)) {
+            std::cerr << "Error: failed to save imported profile '" << p.name << "'\n";
+            return 1;
+        }
         std::cout << "[OK] Imported profile '" << p.name << "' (" << p.packages.size() << " packages)\n";
         return 0;
     }
 
     if (sub == "delete" && argc >= 4) {
+        if (!is_valid_profile_name(argv[3])) {
+            std::cerr << "Error: invalid profile name: " << argv[3] << "\n";
+            return 1;
+        }
         std::error_code ec;
         if (std::filesystem::remove(profile_path(argv[3]), ec)) {
             std::cout << "[OK] Deleted profile '" << argv[3] << "'\n";

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +15,7 @@ struct HttpResponse {
     std::string raw_headers;
     std::string body;
     std::vector<std::string> set_cookies;
+    std::size_t bytes_received = 0;
     double elapsed_ms = 0.0;
     std::string error;
     bool blocked = false;
@@ -29,6 +32,9 @@ struct HttpRequestOptions {
     std::vector<std::string> extra_headers;
     std::size_t max_body_bytes = 4 * 1024 * 1024;
     bool apply_adblock = true;
+    // Optional streaming callback. When set, body chunks are delivered here instead of
+    // being buffered in HttpResponse::body. Return false to abort the transfer.
+    std::function<bool(const char*, std::size_t)> on_chunk;
 };
 
 // Returns true if input looks like a URL or domain name (e.g. "https://...", "example.com", "localhost:8080").

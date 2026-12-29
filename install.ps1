@@ -31,14 +31,28 @@ try {
         Copy-Item -Path $SafeDll -Destination (Join-Path $InstallDir "igris_safe.dll") -Force
     }
 
-    # Add install directory to the User PATH if missing
-    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $PathEntries = if ($UserPath) { $UserPath -split ";" } else { @() }
-    if ($PathEntries -notcontains $InstallDir) {
+    # Add install directory to the User PATH if missing, preserving REG_EXPAND_SZ
+    $EnvKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    $UserPath = $EnvKey.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $NormalizedInstall = $InstallDir.TrimEnd('\', '/').ToLowerInvariant()
+    $HasEntry = $false
+    if ($UserPath) {
+        foreach ($Entry in ($UserPath -split ";")) {
+            $Trimmed = $Entry.Trim()
+            if (-not $Trimmed) { continue }
+            $Expanded = [Environment]::ExpandEnvironmentVariables($Trimmed).TrimEnd('\', '/').ToLowerInvariant()
+            if ($Expanded -eq $NormalizedInstall) {
+                $HasEntry = $true
+                break
+            }
+        }
+    }
+    if (-not $HasEntry) {
         $NewPath = if ($UserPath) { "$UserPath;$InstallDir" } else { $InstallDir }
-        [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+        $EnvKey.SetValue("Path", $NewPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
         Write-Host "Added $InstallDir to your User PATH." -ForegroundColor Green
     }
+    $EnvKey.Close()
 
     # Update current session PATH immediately so `igris` works right away
     if (($env:Path -split ";") -notcontains $InstallDir) {

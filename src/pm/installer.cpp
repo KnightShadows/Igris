@@ -16,6 +16,18 @@ namespace igris::pm {
 
 namespace {
 
+std::string ps_quote(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('\'');
+    for (char c : s) {
+        if (c == '\'') out += "''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+}
+
 std::string default_dir(const char* sub) {
 #ifdef _WIN32
     if (const char* up = std::getenv("USERPROFILE")) {
@@ -43,21 +55,29 @@ bool download_to_file(const std::string& url, const std::string& out_path, std::
         out_err = "Rejected unsafe URL: " + url;
         return false;
     }
-    scout::HttpRequestOptions opts;
-    opts.timeout_ms = 60000;
-    opts.max_body_bytes = 256 * 1024 * 1024;
-    const auto resp = scout::http_request(url, opts);
-    if (!resp.error.empty() || resp.status_code >= 400) {
-        out_err = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code));
-        return false;
-    }
     std::ofstream fout(out_path, std::ios::binary | std::ios::trunc);
     if (!fout) {
         out_err = "Failed to open output file: " + out_path;
         return false;
     }
-    fout.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
-    return static_cast<bool>(fout);
+    scout::HttpRequestOptions opts;
+    opts.timeout_ms = 60000;
+    opts.max_body_bytes = 256 * 1024 * 1024;
+    opts.on_chunk = [&fout](const char* data, std::size_t n) -> bool {
+        fout.write(data, static_cast<std::streamsize>(n));
+        return !fout.fail();
+    };
+    const auto resp = scout::http_request(url, opts);
+    fout.close();
+    if (!resp.error.empty() || resp.status_code >= 400 || fout.fail()) {
+        std::error_code ec;
+        std::filesystem::remove(out_path, ec);
+        out_err = !resp.error.empty()
+                      ? resp.error
+                      : (fout.fail() ? "Disk write failed" : ("HTTP " + std::to_string(resp.status_code)));
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -143,7 +163,7 @@ int cmd_install_file(int argc, char** argv) {
         const auto sig = run_process(
             "powershell",
             {"-NoProfile", "-Command",
-             "$s = Get-AuthenticodeSignature -LiteralPath '" + local_path + "'; "
+             "$s = Get-AuthenticodeSignature -LiteralPath " + ps_quote(local_path) + "; "
              "Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)"},
             15000);
         if (sig.launched && sig.exit_code == 0) {
@@ -180,14 +200,19 @@ int cmd_install_file(int argc, char** argv) {
             ? (std::filesystem::path(default_dir("apps")) / pkg_name).string()
             : opt.dest_dir;
         install_loc = dest;
-        // Validate all archive entry names through Rust Zip-Slip guard before extracting.
+        // Validate all archive entry names through Rust Zip-Slip guard before extracting (fail-closed).
         const auto list_pr = run_process(
             "powershell",
             {"-NoProfile", "-Command",
              "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
-             "[System.IO.Compression.ZipFile]::OpenRead('" + local_path + "').Entries | ForEach-Object { $_.FullName }"},
+             "[System.IO.Compression.ZipFile]::OpenRead(" + ps_quote(local_path) + ").Entries | ForEach-Object { $_.FullName }"},
             30000);
-        if (list_pr.launched && list_pr.exit_code == 0) {
+        if (!list_pr.launched || list_pr.exit_code != 0) {
+            std::cerr << "  [FAIL] Could not inspect archive entries before extraction (fail-closed).\n";
+            if (!list_pr.stderr_text.empty()) std::cerr << "  " << strip_ansi(list_pr.stderr_text) << "\n";
+            return 3;
+        }
+        {
             std::size_t pos = 0;
             const std::string clean = strip_ansi(list_pr.stdout_text);
             while (pos < clean.size()) {
@@ -207,7 +232,7 @@ int cmd_install_file(int argc, char** argv) {
         pr = run_process(
             "powershell",
             {"-NoProfile", "-Command",
-             "Expand-Archive -LiteralPath '" + local_path + "' -DestinationPath '" + dest + "' -Force"},
+             "Expand-Archive -LiteralPath " + ps_quote(local_path) + " -DestinationPath " + ps_quote(dest) + " -Force"},
             120000);
     } else if (kind == "ps1") {
         if (!opt.allow_script) {
@@ -231,16 +256,20 @@ int cmd_install_file(int argc, char** argv) {
         return 1;
     }
 
+    std::error_code abs_ec;
+    const auto abs_loc = std::filesystem::absolute(install_loc, abs_ec);
+    const std::string final_loc = abs_ec ? install_loc : abs_loc.string();
+
     PackageRecord rec;
     rec.name = pkg_name;
     rec.winget_id = "local:" + pkg_name;
     rec.source = is_url ? "url" : "local";
-    rec.install_location = install_loc;
+    rec.install_location = final_loc;
     rec.install_method = kind;
     rec.status = "installed";
     db.upsert_package(rec);
 
-    std::cout << "  [OK] Installed " << pkg_name << " (" << kind << ") -> " << install_loc << "\n";
+    std::cout << "  [OK] Installed " << pkg_name << " (" << kind << ") -> " << final_loc << "\n";
     return 0;
 }
 

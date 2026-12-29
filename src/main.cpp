@@ -3,6 +3,7 @@
 #include "pm/db.hpp"
 #include "pm/env.hpp"
 #include "pm/installer.hpp"
+#include "pm/mcp.hpp"
 #include "pm/process.hpp"
 #include "pm/profiles.hpp"
 #include "pm/safe_bridge.hpp"
@@ -11,6 +12,7 @@
 #include "pm/toolchains.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -54,6 +57,7 @@ void print_usage() {
               << "  igris completions <pwsh|bash|zsh|fish> Print shell tab-completion script\n"
               << "  igris web <query>                      Quick DuckDuckGo Instant Answer lookup\n"
               << "  igris self-update                      Download & apply latest IGRIS release\n"
+              << "  igris mcp                              Run as stdio MCP server for AI agents\n"
               << "  igris fetch <url> [options]            Fast HTTP/HTTPS CLI (--urls file.txt for parallel)\n"
               << "  igris --version                        Show version\n"
               << "  igris --help                           Show this help\n\n"
@@ -71,18 +75,46 @@ void print_usage() {
               << "      --no-adblock       Disable built-in ad/tracker blocklist\n";
 }
 
+int parse_timeout_ms(const std::string& raw) {
+    try {
+        std::size_t idx = 0;
+        const long long sec = std::stoll(raw, &idx);
+        if (idx != raw.size() || sec <= 0) return -1;
+        const long long clamped = std::min<long long>(sec, 3600);
+        return static_cast<int>(clamped * 1000);
+    } catch (...) {
+        return -1;
+    }
+}
+
 int cmd_fetch(int argc, char** argv) {
     if (argc < 3) {
         std::cerr << "Usage: igris fetch <url> [-X VERB] [-H \"K: V\"] [-d body|@file] [-o file] [-C] [-i] [-I] [-f] [-s] [-t sec] [--urls file.txt]\n";
         return 1;
     }
 
-    // Parallel batch download mode: `igris fetch --urls urls.txt`
+    // Parallel batch download mode: `igris fetch --urls urls.txt [--timeout sec] [--no-adblock]`
     for (int i = 2; i < argc - 1; ++i) {
         if (std::string(argv[i]) == "--urls") {
-            std::ifstream fin(argv[i + 1]);
+            const char* list_path = argv[i + 1];
+            int batch_timeout_ms = 30000;
+            bool batch_adblock = true;
+            for (int j = 2; j < argc; ++j) {
+                const std::string f = argv[j];
+                if ((f == "-t" || f == "--timeout") && j + 1 < argc) {
+                    const int ms = parse_timeout_ms(argv[++j]);
+                    if (ms < 0) {
+                        std::cerr << "Error: invalid timeout value: " << argv[j] << "\n";
+                        return 1;
+                    }
+                    batch_timeout_ms = ms;
+                } else if (f == "--no-adblock") {
+                    batch_adblock = false;
+                }
+            }
+            std::ifstream fin(list_path);
             if (!fin) {
-                std::cerr << "Error: cannot read URL list: " << argv[i + 1] << "\n";
+                std::cerr << "Error: cannot read URL list: " << list_path << "\n";
                 return 1;
             }
             std::vector<std::string> urls;
@@ -93,33 +125,80 @@ int cmd_fetch(int argc, char** argv) {
                 if (!line.empty() && line.front() != '#') urls.push_back(line);
             }
             if (urls.empty()) {
-                std::cerr << "No URLs found in " << argv[i + 1] << "\n";
+                std::cerr << "No URLs found in " << list_path << "\n";
                 return 1;
             }
-            std::vector<std::future<bool>> futs;
+            // Pre-assign unique filenames to avoid parallel write races on identical basenames.
+            std::unordered_set<std::string> used_names;
+            std::vector<std::pair<std::string, std::string>> jobs;
+            jobs.reserve(urls.size());
             for (const auto& u : urls) {
-                futs.push_back(std::async(std::launch::async, [u]() {
-                    if (!igris::safe::validate_url(u)) return false;
-                    scout::HttpRequestOptions o;
-                    o.timeout_ms = 30000;
-                    o.max_body_bytes = 256 * 1024 * 1024;
-                    const auto r = scout::http_request(u, o);
-                    if (!r.ok()) return false;
-                    const auto slash = u.find_last_of('/');
-                    const std::string raw_name = (slash == std::string::npos) ? "download.bin" : u.substr(slash + 1);
-                    const std::string fname = igris::safe::sanitize_filename(raw_name.empty() ? "download.bin" : raw_name);
-                    std::ofstream out(fname, std::ios::binary | std::ios::trunc);
-                    if (!out) return false;
-                    out.write(r.body.data(), static_cast<std::streamsize>(r.body.size()));
-                    std::cerr << "[OK] " << fname << " (" << r.body.size() << " bytes, "
-                              << std::fixed << std::setprecision(1) << r.elapsed_ms << " ms)\n";
-                    return true;
+                const auto q = u.find_first_of("?#");
+                const std::string clean = (q == std::string::npos) ? u : u.substr(0, q);
+                const auto slash = clean.find_last_of('/');
+                const std::string raw_name = (slash == std::string::npos) ? "download.bin" : clean.substr(slash + 1);
+                std::string fname = igris::safe::sanitize_filename(raw_name.empty() ? "download.bin" : raw_name);
+                if (used_names.count(fname) > 0) {
+                    const std::filesystem::path p(fname);
+                    const std::string stem = p.stem().string();
+                    const std::string ext = p.extension().string();
+                    int n = 2;
+                    do {
+                        fname = stem + "_" + std::to_string(n++) + ext;
+                    } while (used_names.count(fname) > 0);
+                }
+                used_names.insert(fname);
+                jobs.emplace_back(u, fname);
+            }
+            constexpr std::size_t kMaxWorkers = 4;
+            const std::size_t workers = std::min(kMaxWorkers, jobs.size());
+            std::atomic<std::size_t> next_idx{0};
+            std::atomic<int> ok{0};
+            std::vector<std::future<void>> futs;
+            futs.reserve(workers);
+            for (std::size_t w = 0; w < workers; ++w) {
+                futs.push_back(std::async(std::launch::async, [&]() {
+                    while (true) {
+                        const std::size_t idx = next_idx.fetch_add(1);
+                        if (idx >= jobs.size()) break;
+                        const auto& [u, fname] = jobs[idx];
+                        if (!igris::safe::validate_url(u)) {
+                            std::cerr << "[FAIL] Rejected unsafe URL: " << u << "\n";
+                            continue;
+                        }
+                        std::ofstream out(fname, std::ios::binary | std::ios::trunc);
+                        if (!out) {
+                            std::cerr << "[FAIL] Cannot open output file: " << fname << "\n";
+                            continue;
+                        }
+                        scout::HttpRequestOptions o;
+                        o.timeout_ms = batch_timeout_ms;
+                        o.apply_adblock = batch_adblock;
+                        o.max_body_bytes = 256 * 1024 * 1024;
+                        o.on_chunk = [&out](const char* data, std::size_t n) -> bool {
+                            out.write(data, static_cast<std::streamsize>(n));
+                            return !out.fail();
+                        };
+                        const auto r = scout::http_request(u, o);
+                        out.close();
+                        if (!r.ok() || out.fail()) {
+                            std::error_code ec;
+                            std::filesystem::remove(fname, ec);
+                            std::cerr << "[FAIL] " << u << " ("
+                                      << (r.error.empty() ? (out.fail() ? "write failed" : ("HTTP " + std::to_string(r.status_code))) : r.error)
+                                      << ")\n";
+                            continue;
+                        }
+                        std::cerr << "[OK] " << fname << " (" << r.bytes_received << " bytes, "
+                                  << std::fixed << std::setprecision(1) << r.elapsed_ms << " ms)\n";
+                        ok.fetch_add(1);
+                    }
                 }));
             }
-            int ok = 0;
-            for (auto& f : futs) if (f.get()) ++ok;
-            std::cout << "Downloaded " << ok << "/" << urls.size() << " file(s).\n";
-            return (ok == static_cast<int>(urls.size())) ? 0 : 1;
+            for (auto& f : futs) f.get();
+            const int ok_count = ok.load();
+            std::cout << "Downloaded " << ok_count << "/" << urls.size() << " file(s).\n";
+            return (ok_count == static_cast<int>(urls.size())) ? 0 : 1;
         }
     }
 
@@ -175,8 +254,12 @@ int cmd_fetch(int argc, char** argv) {
         } else if (a == "-s" || a == "--silent") {
             silent = true;
         } else if ((a == "-t" || a == "--timeout") && i + 1 < argc) {
-            const int sec = std::max(1, std::stoi(argv[++i]));
-            opts.timeout_ms = sec * 1000;
+            const int ms = parse_timeout_ms(argv[++i]);
+            if (ms < 0) {
+                std::cerr << "Error: invalid timeout value: " << argv[i] << "\n";
+                return 1;
+            }
+            opts.timeout_ms = ms;
         } else if (a == "--no-adblock") {
             opts.apply_adblock = false;
         } else if (url.empty() && !a.empty() && a.front() != '-') {
@@ -208,25 +291,54 @@ int cmd_fetch(int argc, char** argv) {
         }
     }
 
+    std::ofstream stream_out;
+    const bool use_stream = (!output_path.empty() && !(resume && existing_bytes > 0));
+    if (use_stream) {
+        const auto parent = std::filesystem::path(output_path).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+        stream_out.open(output_path, std::ios::binary | std::ios::trunc);
+        if (!stream_out) {
+            std::cerr << "Error: failed to open output file: " << output_path << "\n";
+            return 1;
+        }
+        opts.on_chunk = [&stream_out](const char* data, std::size_t n) -> bool {
+            stream_out.write(data, static_cast<std::streamsize>(n));
+            return !stream_out.fail();
+        };
+    }
+
     const auto resp = scout::http_request(url, opts);
+    if (use_stream) {
+        stream_out.close();
+    }
     if (!resp.error.empty()) {
         std::cerr << "Error: " << resp.error << "\n";
         return 1;
     }
 
     if (!output_path.empty()) {
-        const auto parent = std::filesystem::path(output_path).parent_path();
-        if (!parent.empty()) std::filesystem::create_directories(parent);
-        const bool append_mode = (resume && existing_bytes > 0 && resp.status_code == 206);
-        std::ofstream fout(output_path, std::ios::binary | (append_mode ? std::ios::app : std::ios::trunc));
-        if (!fout) {
-            std::cerr << "Error: failed to open output file: " << output_path << "\n";
+        if (!use_stream) {
+            const auto parent = std::filesystem::path(output_path).parent_path();
+            if (!parent.empty()) std::filesystem::create_directories(parent);
+            const bool append_mode = (resume && existing_bytes > 0 && resp.status_code == 206);
+            std::ofstream fout(output_path, std::ios::binary | (append_mode ? std::ios::app : std::ios::trunc));
+            if (!fout) {
+                std::cerr << "Error: failed to open output file: " << output_path << "\n";
+                return 1;
+            }
+            fout.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+            fout.close();
+            if (fout.fail()) {
+                std::cerr << "Error: failed writing to output file: " << output_path << "\n";
+                return 1;
+            }
+        } else if (stream_out.fail()) {
+            std::cerr << "Error: failed writing to output file: " << output_path << "\n";
             return 1;
         }
-        fout.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
-        fout.close();
         if (!silent) {
-            const double kb = static_cast<double>(resp.body.size()) / 1024.0;
+            const std::size_t total_bytes = use_stream ? resp.bytes_received : resp.body.size();
+            const double kb = static_cast<double>(total_bytes) / 1024.0;
             const double secs = std::max(0.001, resp.elapsed_ms / 1000.0);
             const double kbps = kb / secs;
             std::cerr << "[####################] 100%  "
@@ -292,13 +404,12 @@ int main(int argc, char** argv) {
                 const std::filesystem::path dst = (argc >= 4)
                     ? std::filesystem::path(argv[3])
                     : (db_file.parent_path() / "igris_pm.backup.db");
-                std::error_code ec;
-                std::filesystem::copy_file(db_file, dst, std::filesystem::copy_options::overwrite_existing, ec);
-                if (ec) {
-                    std::cerr << "Error: backup failed: " << ec.message() << "\n";
+                igris::pm::PackageDB db(db_file.string());
+                if (!db.is_open() || !db.backup_to(dst.string())) {
+                    std::cerr << "Error: backup failed: " << db.last_error() << "\n";
                     return 1;
                 }
-                std::cout << "[OK] Database backed up -> " << dst.string() << "\n";
+                std::cout << "[OK] Database backed up atomically -> " << dst.string() << "\n";
                 return 0;
             }
             if (sub == "restore" && argc >= 4) {
@@ -312,6 +423,15 @@ int main(int argc, char** argv) {
                 if (ec) {
                     std::cerr << "Error: restore failed: " << ec.message() << "\n";
                     return 1;
+                }
+                // Remove stale WAL/SHM files so they cannot corrupt or overwrite the restored DB.
+                std::error_code rm_ec;
+                std::filesystem::remove(std::filesystem::path(db_file.string() + "-wal"), rm_ec);
+                std::filesystem::remove(std::filesystem::path(db_file.string() + "-shm"), rm_ec);
+                const std::filesystem::path src_wal = src.string() + "-wal";
+                if (std::filesystem::exists(src_wal)) {
+                    std::filesystem::copy_file(src_wal, std::filesystem::path(db_file.string() + "-wal"),
+                                               std::filesystem::copy_options::overwrite_existing, rm_ec);
                 }
                 std::cout << "[OK] Database restored from " << src.string() << "\n";
                 return 0;
@@ -425,6 +545,7 @@ int main(int argc, char** argv) {
             if (!pr.stderr_text.empty()) std::cerr << pr.stderr_text;
             return pr.exit_code;
         }
+        if (cmd == "mcp") return igris::pm::cmd_mcp(argc, argv);
         if (cmd == "fetch") return cmd_fetch(argc, argv);
         if (cmd == "web") {
             if (argc < 3) {
@@ -449,22 +570,52 @@ int main(int argc, char** argv) {
                 return 1;
             }
             auto get_field = [&](const std::string& key) -> std::string {
-                const std::string needle = "\"" + key + "\":\"";
-                const auto p = r.body.find(needle);
-                if (p == std::string::npos) return "";
-                std::size_t i = p + needle.size();
-                std::string out;
-                while (i < r.body.size() && r.body[i] != '"') {
-                    if (r.body[i] == '\\' && i + 1 < r.body.size()) {
-                        const char e = r.body[i + 1];
-                        if (e == 'n') out.push_back('\n');
-                        else out.push_back(e);
-                        i += 2;
-                    } else {
-                        out.push_back(r.body[i++]);
+                const std::string needle = "\"" + key + "\"";
+                std::size_t search_from = 0;
+                while (true) {
+                    const auto p = r.body.find(needle, search_from);
+                    if (p == std::string::npos) return "";
+                    std::size_t i = p + needle.size();
+                    while (i < r.body.size() && std::isspace(static_cast<unsigned char>(r.body[i]))) ++i;
+                    if (i >= r.body.size() || r.body[i] != ':') {
+                        search_from = p + needle.size();
+                        continue;
                     }
+                    ++i;
+                    while (i < r.body.size() && std::isspace(static_cast<unsigned char>(r.body[i]))) ++i;
+                    if (i >= r.body.size() || r.body[i] != '"') return "";
+                    ++i;
+                    std::string out;
+                    while (i < r.body.size() && r.body[i] != '"') {
+                        if (r.body[i] == '\\' && i + 1 < r.body.size()) {
+                            const char e = r.body[i + 1];
+                            if (e == 'n') { out.push_back('\n'); i += 2; }
+                            else if (e == 'r') { out.push_back('\r'); i += 2; }
+                            else if (e == 't') { out.push_back('\t'); i += 2; }
+                            else if (e == 'u' && i + 5 < r.body.size()) {
+                                unsigned int cp = 0;
+                                bool valid = true;
+                                for (int k = 0; k < 4; ++k) {
+                                    const char h = r.body[i + 2 + k];
+                                    cp <<= 4;
+                                    if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
+                                    else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
+                                    else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
+                                    else { valid = false; break; }
+                                }
+                                if (valid && cp < 0x80) out.push_back(static_cast<char>(cp));
+                                else out.push_back('?');
+                                i += 6;
+                            } else {
+                                out.push_back(e);
+                                i += 2;
+                            }
+                        } else {
+                            out.push_back(r.body[i++]);
+                        }
+                    }
+                    return out;
                 }
-                return out;
             };
             const std::string heading = get_field("Heading");
             const std::string abs = get_field("AbstractText");

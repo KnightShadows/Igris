@@ -222,11 +222,21 @@ std::int64_t PackageDB::upsert_package(const PackageRecord& pkg) {
 
 bool PackageDB::remove_package(const std::string& name_or_winget_id) {
     if (!db_) return false;
-    const char* sql = "DELETE FROM packages WHERE lower(winget_id) = lower(?) OR lower(name) = lower(?);";
+    // Prefer exact winget_id match first so name collisions cannot delete multiple/wrong rows.
+    {
+        const char* sql_id = "DELETE FROM packages WHERE lower(winget_id) = lower(?);";
+        StmtGuard g;
+        if (sqlite3_prepare_v2(db_, sql_id, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+        sqlite3_bind_text(g.stmt, 1, name_or_winget_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(g.stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0) return true;
+    }
+    const char* sql_name =
+        "DELETE FROM packages WHERE id = ("
+        "  SELECT id FROM packages WHERE lower(name) = lower(?) LIMIT 1"
+        ");";
     StmtGuard g;
-    if (sqlite3_prepare_v2(db_, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    if (sqlite3_prepare_v2(db_, sql_name, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(g.stmt, 1, name_or_winget_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(g.stmt, 2, name_or_winget_id.c_str(), -1, SQLITE_TRANSIENT);
     return sqlite3_step(g.stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
 }
 
@@ -287,6 +297,10 @@ std::int64_t PackageDB::upsert_dependency(const DependencyRecord& dep) {
         "  version=CASE WHEN excluded.version != '' THEN excluded.version ELSE dependencies.version END,"
         "  arch=excluded.arch,"
         "  location=CASE WHEN excluded.location != '' THEN excluded.location ELSE dependencies.location END,"
+        "  source=CASE WHEN excluded.source != '' THEN excluded.source ELSE dependencies.source END,"
+        "  ownership=CASE WHEN dependencies.ownership = 'pre-existing' THEN 'pre-existing' "
+        "                 WHEN excluded.ownership != '' THEN excluded.ownership "
+        "                 ELSE dependencies.ownership END,"
         "  detection_info=excluded.detection_info;";
     StmtGuard g;
     if (sqlite3_prepare_v2(db_, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
@@ -506,6 +520,38 @@ bool PackageDB::check_integrity(std::string& out_report) const {
     }
     out_report = "unknown integrity result";
     return false;
+}
+
+bool PackageDB::backup_to(const std::string& dst_path) const {
+    if (!db_ || dst_path.empty()) {
+        last_error_ = "database closed or empty destination path";
+        return false;
+    }
+    const auto parent = std::filesystem::path(dst_path).parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+    }
+    sqlite3* dst = nullptr;
+    if (sqlite3_open(dst_path.c_str(), &dst) != SQLITE_OK) {
+        last_error_ = dst ? sqlite3_errmsg(dst) : "failed to open backup destination";
+        if (dst) sqlite3_close(dst);
+        return false;
+    }
+    sqlite3_backup* bk = sqlite3_backup_init(dst, "main", db_, "main");
+    if (!bk) {
+        last_error_ = sqlite3_errmsg(dst);
+        sqlite3_close(dst);
+        return false;
+    }
+    const int rc = sqlite3_backup_step(bk, -1);
+    const int finish_rc = sqlite3_backup_finish(bk);
+    sqlite3_close(dst);
+    if (rc != SQLITE_DONE || finish_rc != SQLITE_OK) {
+        last_error_ = sqlite3_errstr(rc != SQLITE_DONE ? rc : finish_rc);
+        return false;
+    }
+    return true;
 }
 
 } // namespace igris::pm

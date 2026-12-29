@@ -1,5 +1,6 @@
 #include "safe_bridge.hpp"
 
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -102,7 +103,33 @@ bool validate_url(const std::string& url) {
     if (const auto& a = api(); a.loaded) {
         return a.validate_url(url.c_str()) != 0;
     }
-    return url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0;
+    // Fail-closed C++ fallback mirroring Rust guards::validate_url
+    std::size_t start = 0;
+    while (start < url.size() && std::isspace(static_cast<unsigned char>(url[start]))) ++start;
+    std::size_t end = url.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(url[end - 1]))) --end;
+    const std::string t = url.substr(start, end - start);
+    if (t.empty() || t.size() > 4096) return false;
+    std::string low = t;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::size_t scheme_len = 0;
+    if (low.rfind("https://", 0) == 0) scheme_len = 8;
+    else if (low.rfind("http://", 0) == 0) scheme_len = 7;
+    else return false;
+    for (unsigned char b : t) {
+        if (b <= 0x20 || b == 0x7f || b == '"' || b == '`' || b == '<' || b == '>') return false;
+    }
+    const std::string after = t.substr(scheme_len);
+    const auto auth_end = after.find_first_of("/?#");
+    const std::string auth = (auth_end == std::string::npos) ? after : after.substr(0, auth_end);
+    if (auth.empty()) return false;
+    const auto at = auth.rfind('@');
+    const std::string hp = (at == std::string::npos) ? auth : auth.substr(at + 1);
+    if (hp.empty()) return false;
+    if (hp.front() == '[') return hp.find(']') != std::string::npos;
+    const auto colon = hp.find(':');
+    const std::string host = (colon == std::string::npos) ? hp : hp.substr(0, colon);
+    return !host.empty();
 }
 
 std::string detect_installer(const std::string& input) {
@@ -119,7 +146,30 @@ bool is_safe_archive_path(const std::string& entry_path) {
     if (const auto& a = api(); a.loaded) {
         return a.check_zip_path(entry_path.c_str()) != 0;
     }
-    return entry_path.find("..") == std::string::npos;
+    // Strict C++ fallback mirroring Rust guards::is_safe_archive_path
+    if (entry_path.empty() || entry_path.find('\0') != std::string::npos) return false;
+    for (unsigned char b : entry_path) {
+        if (b < 0x20) return false;
+    }
+    if (entry_path.front() == '/' || entry_path.front() == '\\' ||
+        std::isspace(static_cast<unsigned char>(entry_path.front()))) {
+        return false;
+    }
+    if (entry_path.size() >= 2 && std::isalpha(static_cast<unsigned char>(entry_path[0])) &&
+        entry_path[1] == ':') {
+        return false;
+    }
+    std::size_t pos = 0;
+    while (pos <= entry_path.size()) {
+        const auto sep = entry_path.find_first_of("/\\", pos);
+        const std::string part = (sep == std::string::npos)
+                                     ? entry_path.substr(pos)
+                                     : entry_path.substr(pos, sep - pos);
+        if (part == ".." || part.find(':') != std::string::npos) return false;
+        if (sep == std::string::npos) break;
+        pos = sep + 1;
+    }
+    return true;
 }
 
 std::string sanitize_filename(const std::string& input) {
@@ -129,7 +179,25 @@ std::string sanitize_filename(const std::string& input) {
             return std::string(buf);
         }
     }
-    return input;
+    // Safe C++ fallback mirroring Rust guards::sanitize_filename
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char c : input) {
+        const bool invalid = (c < 0x20) || c == '<' || c == '>' || c == ':' || c == '"' ||
+                             c == '/' || c == '\\' || c == '|' || c == '?' || c == '*';
+        out.push_back(invalid ? '_' : static_cast<char>(c));
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    if (out.empty()) return "download";
+    const auto dot = out.find('.');
+    std::string stem = (dot == std::string::npos) ? out : out.substr(0, dot);
+    for (char& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+        (stem.size() == 4 && (stem.rfind("COM", 0) == 0 || stem.rfind("LPT", 0) == 0) &&
+         stem[3] >= '1' && stem[3] <= '9')) {
+        return "_" + out;
+    }
+    return out;
 }
 
 bool sha256_file(const std::string& path, std::string& out_hex) {
