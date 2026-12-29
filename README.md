@@ -1,8 +1,12 @@
-# IGRIS
+<p align="center">
+  <img src="assets/igris-logo.svg" alt="IGRIS ASCII Logo" width="720" />
+</p>
 
-**Intelligent Windows Package & Dependency Management System**
+<h1 align="center">IGRIS</h1>
 
-> *One system. Every dependency. Complete control.*
+<p align="center"><strong>Intelligent Windows Package, Media &amp; System Management CLI</strong></p>
+
+<p align="center"><em>One system. Every dependency. Complete control.</em></p>
 
 IGRIS is a fast, CLI-only software and dependency manager written in **C++20 (Beru + CMake)** with a **pure-`std` Rust memory-safety core (`igris-safe`)** and an independent **SQLite WAL** database.
 
