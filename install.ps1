@@ -18,17 +18,37 @@ try {
     Invoke-WebRequest -Uri $ReleaseUrl -OutFile $ZipPath -UseBasicParsing
 
     Write-Host "Extracting to $InstallDir ..."
-    Expand-Archive -Path $ZipPath -DestinationPath $TempDir -Force
+    $ExtractDir = Join-Path $TempDir "extracted"
+    New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $ExtractDir)
 
-    $ExePath = Join-Path $TempDir "igris.exe"
+    function Install-BinaryFile {
+        param([string]$Source, [string]$Destination)
+        $OldPath = "$Destination.old"
+        if (Test-Path $OldPath) {
+            Remove-Item -Path $OldPath -Force -ErrorAction SilentlyContinue
+        }
+        try {
+            Copy-Item -Path $Source -Destination $Destination -Force
+        } catch {
+            # Windows locks running executables/DLLs against overwrite, but allows renaming.
+            if (Test-Path $Destination) {
+                Move-Item -Path $Destination -Destination $OldPath -Force
+            }
+            Copy-Item -Path $Source -Destination $Destination -Force
+        }
+    }
+
+    $ExePath = Join-Path $ExtractDir "igris.exe"
     if (-not (Test-Path $ExePath)) {
         throw "igris.exe was not found in the downloaded archive."
     }
-    Copy-Item -Path $ExePath -Destination (Join-Path $InstallDir "igris.exe") -Force
+    Install-BinaryFile -Source $ExePath -Destination (Join-Path $InstallDir "igris.exe")
 
-    $SafeDll = Join-Path $TempDir "igris_safe.dll"
+    $SafeDll = Join-Path $ExtractDir "igris_safe.dll"
     if (Test-Path $SafeDll) {
-        Copy-Item -Path $SafeDll -Destination (Join-Path $InstallDir "igris_safe.dll") -Force
+        Install-BinaryFile -Source $SafeDll -Destination (Join-Path $InstallDir "igris_safe.dll")
     }
 
     # Add install directory to the User PATH if missing, preserving REG_EXPAND_SZ
