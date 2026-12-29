@@ -1,11 +1,13 @@
-```text
+<div align="center">
+<pre>
  ██╗ ██████╗ ██████╗ ██╗███████╗
  ██║██╔════╝ ██╔══██╗██║██╔════╝
  ██║██║  ███╗██████╔╝██║███████╗
  ██║██║   ██║██╔══██╗██║╚════██║
  ██║╚██████╔╝██║  ██║██║███████║
  ╚═╝ ╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝
-```
+</pre>
+</div>
 
 <p align="center"><strong>Intelligent Windows Package, Media &amp; System Management CLI</strong></p>
 
