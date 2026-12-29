@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/igris-logo.svg" alt="IGRIS ASCII Logo" width="720" />
+  <img src="assets/igris-logo.svg" alt="IGRIS" width="640" />
 </p>
-
-<h1 align="center">IGRIS</h1>
 
 <p align="center"><strong>Intelligent Windows Package, Media &amp; System Management CLI</strong></p>
 
