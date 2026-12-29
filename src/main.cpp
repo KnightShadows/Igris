@@ -26,7 +26,7 @@
 namespace {
 
 void print_usage() {
-    std::cout << "IGRIS v0.2.0 - Intelligent Windows Package & Dependency Manager\n"
+    std::cout << "IGRIS v2.1.1 - Intelligent Windows Package & Dependency Manager\n"
               << "One system. Every dependency. Complete control.\n\n"
               << "Usage:\n"
               << "  igris search <query> [--json]          Search WinGet, Scoop, Choco & GitHub (--online)\n"
@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "version" || cmd == "-v" || cmd == "--version") {
-            std::cout << "IGRIS v0.2.0 (One system. Every dependency. Complete control.)\n";
+            std::cout << "IGRIS v2.1.1 (One system. Every dependency. Complete control.)\n";
             return 0;
         }
         if (cmd == "search") return igris::pm::cmd_pm_search(argc, argv);

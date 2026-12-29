@@ -285,7 +285,7 @@ int cmd_install(int argc, char** argv) {
     const bool quiet = has_flag(argc, argv, "-q", "--quiet");
 
     PackageDB db;
-    if (!quiet) std::cout << "IGRIS v0.2.0\n\nResolving package...\n";
+    if (!quiet) std::cout << "IGRIS v2.1.1\n\nResolving package...\n";
 
     std::string resolved_name;
     std::string err;
