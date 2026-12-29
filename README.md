@@ -11,6 +11,14 @@
 
 <p align="center"><strong>Intelligent Windows Package, Media &amp; System Management CLI</strong></p>
 
+<p align="center">
+  <a href="https://github.com/KnightShadows/Igris/actions/workflows/release.yml"><img src="https://github.com/KnightShadows/Igris/actions/workflows/release.yml/badge.svg" alt="Release CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-00599C.svg" alt="C++20" />
+  <img src="https://img.shields.io/badge/Rust-igris--safe-orange.svg" alt="Rust igris-safe" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows | Linux | macOS" />
+</p>
+
 <p align="center"><em>One system. Every dependency. Complete control.</em></p>
 
 IGRIS is a fast, CLI-only software and dependency manager written in **C++20 (Beru + CMake)** with a **pure-`std` Rust memory-safety core (`igris-safe`)** and an independent **SQLite WAL** database.
