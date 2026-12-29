@@ -1,6 +1,11 @@
-<p align="center">
-  <img src="assets/igris-logo.svg" alt="IGRIS" width="640" />
-</p>
+```text
+ ██╗ ██████╗ ██████╗ ██╗███████╗
+ ██║██╔════╝ ██╔══██╗██║██╔════╝
+ ██║██║  ███╗██████╔╝██║███████╗
+ ██║██║   ██║██╔══██╗██║╚════██║
+ ██║╚██████╔╝██║  ██║██║███████║
+ ╚═╝ ╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝
+```
 
 <p align="center"><strong>Intelligent Windows Package, Media &amp; System Management CLI</strong></p>
 
