@@ -94,25 +94,47 @@ std::string unescape_json_string(const std::string& s, std::size_t& pos) {
     return out;
 }
 
-std::size_t find_key_value_pos(const std::string& json, const std::string& key) {
+std::size_t find_key_value_pos(const std::string& json, const std::string& key, bool top_level_only = false) {
     const std::string needle = "\"" + key + "\"";
-    std::size_t from = 0;
-    while (true) {
-        const auto p = json.find(needle, from);
-        if (p == std::string::npos) return std::string::npos;
-        std::size_t i = p + needle.size();
-        while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
-        if (i < json.size() && json[i] == ':') {
-            ++i;
-            while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
-            return i;
+    int depth = 0;
+    bool in_str = false;
+    for (std::size_t i = 0; i < json.size(); ++i) {
+        const char c = json[i];
+        if (in_str) {
+            if (c == '\\' && i + 1 < json.size()) {
+                ++i;
+                continue;
+            }
+            if (c == '"') in_str = false;
+            continue;
         }
-        from = p + needle.size();
+        if (c == '{' || c == '[') {
+            ++depth;
+            continue;
+        }
+        if (c == '}' || c == ']') {
+            --depth;
+            continue;
+        }
+        if (c == '"') {
+            const bool depth_ok = !top_level_only || depth == 1;
+            if (depth_ok && json.compare(i, needle.size(), needle) == 0) {
+                std::size_t after = i + needle.size();
+                while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+                if (after < json.size() && json[after] == ':') {
+                    ++after;
+                    while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+                    return after;
+                }
+            }
+            in_str = true;
+        }
     }
+    return std::string::npos;
 }
 
-std::string json_get_string(const std::string& json, const std::string& key) {
-    std::size_t pos = find_key_value_pos(json, key);
+std::string json_get_string(const std::string& json, const std::string& key, bool top_level_only = false) {
+    std::size_t pos = find_key_value_pos(json, key, top_level_only);
     if (pos == std::string::npos || pos >= json.size() || json[pos] != '"') return "";
     return unescape_json_string(json, pos);
 }
@@ -141,7 +163,7 @@ int json_get_int(const std::string& json, const std::string& key, int fallback =
 
 // Extract raw JSON id token (number, string, or null) for JSON-RPC responses.
 std::string json_get_id_raw(const std::string& json) {
-    const std::size_t pos = find_key_value_pos(json, "id");
+    const std::size_t pos = find_key_value_pos(json, "id", true);
     if (pos == std::string::npos || pos >= json.size()) return "null";
     if (json[pos] == '"') {
         std::size_t end = pos + 1;
@@ -162,8 +184,8 @@ std::string json_get_id_raw(const std::string& json) {
 }
 
 // Extract the JSON object slice for "arguments": { ... }
-std::string json_get_object(const std::string& json, const std::string& key) {
-    const std::size_t pos = find_key_value_pos(json, key);
+std::string json_get_object(const std::string& json, const std::string& key, bool top_level_only = false) {
+    const std::size_t pos = find_key_value_pos(json, key, top_level_only);
     if (pos == std::string::npos || pos >= json.size() || json[pos] != '{') return "{}";
     int depth = 0;
     bool in_str = false;
@@ -361,6 +383,45 @@ void run_cli_tool(const std::string& id_raw, const std::vector<std::string>& cli
     write_tool_text(id_raw, out, pr.exit_code != 0);
 }
 
+bool is_disallowed_mcp_install_target(const std::string& pkg) {
+    if (pkg.empty() || pkg.front() == '-') return true;
+    std::string low = pkg;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0) return true;
+    if (low.find('/') != std::string::npos || low.find('\\') != std::string::npos ||
+        low.find(':') != std::string::npos || low.find(' ') != std::string::npos) {
+        return true;
+    }
+    for (const char* ext : {".exe", ".msi", ".zip", ".ps1", ".msix", ".appx"}) {
+        const std::string_view sv(ext);
+        if (low.size() >= sv.size() && low.compare(low.size() - sv.size(), sv.size(), sv) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_private_or_local_host(const std::string& url) {
+    const std::string host = scout::extract_host(url);
+    if (host.empty()) return true;
+    if (host == "localhost" || host == "0.0.0.0" || host == "::1" || host == "[::1]") return true;
+    if (host.size() > 6 && host.compare(host.size() - 6, 6, ".local") == 0) return true;
+    if (host.rfind("127.", 0) == 0 || host.rfind("10.", 0) == 0 ||
+        host.rfind("169.254.", 0) == 0 || host.rfind("192.168.", 0) == 0) {
+        return true;
+    }
+    if (host.rfind("172.", 0) == 0) {
+        const auto dot = host.find('.', 4);
+        if (dot != std::string::npos) {
+            try {
+                const int second = std::stoi(host.substr(4, dot - 4));
+                if (second >= 16 && second <= 31) return true;
+            } catch (...) {}
+        }
+    }
+    return false;
+}
+
 void handle_tool_call(const std::string& id_raw, const std::string& params) {
     const std::string name = json_get_string(params, "name");
     const std::string args = json_get_object(params, "arguments");
@@ -386,9 +447,17 @@ void handle_tool_call(const std::string& id_raw, const std::string& params) {
     if (name == "igris_install") {
         const std::string pkg = json_get_string(args, "package");
         if (pkg.empty()) { write_tool_text(id_raw, "Missing required argument: package", true); return; }
+        if (is_disallowed_mcp_install_target(pkg)) {
+            write_tool_text(id_raw, "Rejected: igris_install via MCP only accepts package names or WinGet IDs (URLs and file paths are blocked).", true);
+            return;
+        }
         std::vector<std::string> cmd = {"install", pkg, "--quiet"};
         const std::string ver = json_get_string(args, "version");
         if (!ver.empty()) {
+            if (ver.front() == '-') {
+                write_tool_text(id_raw, "Invalid version argument.", true);
+                return;
+            }
             cmd.emplace_back("--version");
             cmd.push_back(ver);
         }
@@ -434,6 +503,10 @@ void handle_tool_call(const std::string& id_raw, const std::string& params) {
             write_tool_text(id_raw, "Rejected unsafe URL: " + url, true);
             return;
         }
+        if (is_private_or_local_host(url)) {
+            write_tool_text(id_raw, "Rejected: igris_fetch via MCP blocks localhost and private network addresses.", true);
+            return;
+        }
         scout::HttpRequestOptions opts;
         const std::string method = json_get_string(args, "method");
         if (!method.empty()) opts.method = method;
@@ -477,9 +550,9 @@ int cmd_mcp(int argc, char** argv) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line.empty()) continue;
 
-        const std::string method = json_get_string(line, "method");
+        const std::string method = json_get_string(line, "method", true);
         const std::string id_raw = json_get_id_raw(line);
-        const bool is_notification = (find_key_value_pos(line, "id") == std::string::npos);
+        const bool is_notification = (find_key_value_pos(line, "id", true) == std::string::npos);
 
         if (method == "initialize") {
             const std::string res =
@@ -501,7 +574,7 @@ int cmd_mcp(int argc, char** argv) {
             continue;
         }
         if (method == "tools/call") {
-            const std::string params = json_get_object(line, "params");
+            const std::string params = json_get_object(line, "params", true);
             handle_tool_call(id_raw, params);
             continue;
         }

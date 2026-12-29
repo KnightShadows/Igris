@@ -187,10 +187,20 @@ std::vector<SourceSearchHit> parse_scoop_search(const std::string& output) {
     return out;
 }
 
+bool is_safe_scoop_token(const std::string& s, bool allow_spaces) {
+    if (s.empty() || s.size() > 128) return false;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '/' || c == '+') continue;
+        if (allow_spaces && c == ' ') continue;
+        return false;
+    }
+    return true;
+}
+
 std::vector<SourceSearchHit> scoop_search(const std::string& query) {
     const std::string exe = find_scoop_exe();
-    if (exe.empty()) return {};
-    const auto r = run_process("cmd.exe", {"/C", exe, "search", escape_cmd_arg(query)}, 30000);
+    if (exe.empty() || !is_safe_scoop_token(query, true)) return {};
+    const auto r = run_process("cmd.exe", {"/C", exe, "search", query}, 30000);
     if (!r.launched) return {};
     return parse_scoop_search(r.stdout_text);
 }
@@ -202,7 +212,12 @@ ProcessResult scoop_install(const std::string& pkg) {
         r.error = "Scoop not installed";
         return r;
     }
-    return run_process("cmd.exe", {"/C", exe, "install", escape_cmd_arg(pkg)}, 300000);
+    if (!is_safe_scoop_token(pkg, false)) {
+        ProcessResult r;
+        r.error = "Rejected unsafe Scoop package name: " + pkg;
+        return r;
+    }
+    return run_process("cmd.exe", {"/C", exe, "install", pkg}, 300000);
 }
 
 ProcessResult scoop_uninstall(const std::string& pkg) {
@@ -212,7 +227,12 @@ ProcessResult scoop_uninstall(const std::string& pkg) {
         r.error = "Scoop not installed";
         return r;
     }
-    return run_process("cmd.exe", {"/C", exe, "uninstall", escape_cmd_arg(pkg)}, 180000);
+    if (!is_safe_scoop_token(pkg, false)) {
+        ProcessResult r;
+        r.error = "Rejected unsafe Scoop package name: " + pkg;
+        return r;
+    }
+    return run_process("cmd.exe", {"/C", exe, "uninstall", pkg}, 180000);
 }
 
 std::vector<SourceSearchHit> choco_search(const std::string& query) {

@@ -293,12 +293,13 @@ int cmd_fetch(int argc, char** argv) {
 
     std::ofstream stream_out;
     const bool use_stream = (!output_path.empty() && !(resume && existing_bytes > 0));
+    const std::string temp_output_path = output_path + ".igris.part";
     if (use_stream) {
         const auto parent = std::filesystem::path(output_path).parent_path();
         if (!parent.empty()) std::filesystem::create_directories(parent);
-        stream_out.open(output_path, std::ios::binary | std::ios::trunc);
+        stream_out.open(temp_output_path, std::ios::binary | std::ios::trunc);
         if (!stream_out) {
-            std::cerr << "Error: failed to open output file: " << output_path << "\n";
+            std::cerr << "Error: failed to open temporary output file: " << temp_output_path << "\n";
             return 1;
         }
         opts.on_chunk = [&stream_out](const char* data, std::size_t n) -> bool {
@@ -312,6 +313,10 @@ int cmd_fetch(int argc, char** argv) {
         stream_out.close();
     }
     if (!resp.error.empty()) {
+        if (use_stream) {
+            std::error_code ec;
+            std::filesystem::remove(temp_output_path, ec);
+        }
         std::cerr << "Error: " << resp.error << "\n";
         return 1;
     }
@@ -332,9 +337,30 @@ int cmd_fetch(int argc, char** argv) {
                 std::cerr << "Error: failed writing to output file: " << output_path << "\n";
                 return 1;
             }
-        } else if (stream_out.fail()) {
-            std::cerr << "Error: failed writing to output file: " << output_path << "\n";
-            return 1;
+        } else {
+            if (stream_out.fail()) {
+                std::error_code ec;
+                std::filesystem::remove(temp_output_path, ec);
+                std::cerr << "Error: failed writing to temporary file: " << temp_output_path << "\n";
+                return 1;
+            }
+            if (fail_http && resp.status_code >= 400) {
+                std::error_code ec;
+                std::filesystem::remove(temp_output_path, ec);
+                return 22;
+            }
+            std::error_code ren_ec;
+            std::filesystem::rename(temp_output_path, output_path, ren_ec);
+            if (ren_ec) {
+                // Windows rename may fail when destination already exists; replace cleanly.
+                std::filesystem::remove(output_path, ren_ec);
+                ren_ec.clear();
+                std::filesystem::rename(temp_output_path, output_path, ren_ec);
+                if (ren_ec) {
+                    std::cerr << "Error: failed to finalize output file: " << ren_ec.message() << "\n";
+                    return 1;
+                }
+            }
         }
         if (!silent) {
             const std::size_t total_bytes = use_stream ? resp.bytes_received : resp.body.size();

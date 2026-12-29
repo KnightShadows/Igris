@@ -20,9 +20,21 @@ std::string ps_quote(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 2);
     out.push_back('\'');
-    for (char c : s) {
-        if (c == '\'') out += "''";
-        else out.push_back(c);
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '\'') {
+            out += "''";
+        } else if (c == 0xE2 && i + 2 < s.size() &&
+                   static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+                   (static_cast<unsigned char>(s[i + 2]) >= 0x98 &&
+                    static_cast<unsigned char>(s[i + 2]) <= 0x9B)) {
+            // Double Unicode curly single quotes (U+2018..U+201B), which PowerShell treats as delimiters.
+            out.append(s, i, 3);
+            out.append(s, i, 3);
+            i += 2;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
     }
     out.push_back('\'');
     return out;
